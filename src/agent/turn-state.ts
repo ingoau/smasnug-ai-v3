@@ -3,7 +3,7 @@ import type { ToolContext } from '../core/tools.js';
 import type { ReplyManager } from './reply.js';
 
 /** Visible effects a turn can have; a mention turn with none of these gets a fallback message. */
-export type VisibleAction = 'reply' | 'react' | 'spawn' | 'steer' | 'resume' | 'cancel' | 'card' | 'send' | 'code_channel';
+export type VisibleAction = 'reply' | 'react' | 'edit' | 'spawn' | 'steer' | 'resume' | 'cancel' | 'card' | 'send' | 'code_channel';
 
 /** Per-turn state shared by the front agent's tools (ctx.extras.agentTurn). */
 export interface FrontTurnState {

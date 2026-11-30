@@ -14,6 +14,7 @@ import { processTitleJob, type TitleJob } from './titles.js';
 import { REPLY_QUIET_ACTION } from './reply-buttons.js';
 import { handleQuietChoice } from './reply-quiet.js';
 import './leave-thread.js';
+import './edit-message.js';
 import './tools.js';
 
 export const processors: Partial<Record<QueueName, (job: Job) => Promise<void>>> = {

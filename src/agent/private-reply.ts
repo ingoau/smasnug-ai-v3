@@ -24,12 +24,15 @@ import { noteBotReply } from '../pipeline/store.js';
 export const PRIVATE_SHARE_ACTION = 'private:share';
 
 /**
- * Front tools never offered in a private turn: each one has an effect others can see (a reaction, a post, a
- * reminder or watch that fires publicly later, a code channel, a DJ session, an emoji) or ends the thread for everyone.
+ * Front tools never offered in a private turn: each one has an effect others can see (a reaction, a post, an edit or
+ * deletion of a thread message, a reminder or watch that fires publicly later, a code channel, a DJ session, an emoji)
+ * or ends the thread for everyone.
  */
 export const PRIVATE_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
   'react',
   'unreact',
+  'edit_message',
+  'delete_message',
   'leave_thread',
   'send_message',
   'upload_emoji',

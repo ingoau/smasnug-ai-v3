@@ -135,6 +135,11 @@ export class ActivityTrail {
     this.minIntervalMs = t.minIntervalMs ?? ACTIVITY_MIN_INTERVAL_MS;
   }
 
+  /** The activity message's ts while there is one. */
+  get messageTs(): string | null {
+    return this.ts;
+  }
+
   /** True while an activity message is open (or being opened) that a reply could adopt. */
   get isOpen() {
     return this.started && !this.broken;

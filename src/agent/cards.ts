@@ -255,6 +255,18 @@ export async function renderCardNow(cardId: number): Promise<void> {
   }
 }
 
+/**
+ * Render a card's message now with `replyText` instead of the stored reply text (edit_message). Throws Slack's error;
+ * the caller stores the text once it went out (then a scheduled render, from the DB, settles any render that raced
+ * this one).
+ */
+export async function renderCardWithReplyText(cardId: number, replyText: string): Promise<void> {
+  const loaded = await loadCard(cardId);
+  if (!loaded?.card.messageTs) throw new Error('card has no message');
+  const msg = renderCard({ ...toState(loaded.card), replyText }, loaded.runs);
+  await editCardMessage({ channel: loaded.card.channelId, ts: loaded.card.messageTs, text: msg.text, blocks: msg.blocks });
+}
+
 /** Freeze a card after its synthesis: finished for good (its background title follows, src/agent/titles.ts). */
 export async function freezeCard(cardId: number): Promise<void> {
   await sql`update cards set frozen = true where id = ${cardId}`;
