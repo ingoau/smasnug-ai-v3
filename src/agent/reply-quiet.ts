@@ -12,7 +12,8 @@
  *    (reply_buttons.outcome) and shown in the note; on success `done_text` goes where `place` says; on failure an
  *    outcome turn tells the agent (if the presser agreed to the privacy policy; else they get the error privately).
  * An action press that never got an outcome (the worker died mid-run) resumes when the presser presses again after
- * RESUME_AFTER_MS (the side effect is keyed per buttons row, so it isn't repeated).
+ * RESUME_AFTER_MS per call (the side effect is keyed per buttons row and call, so it isn't repeated; a several-call
+ * press also skips the calls it recorded as finished).
  * No privacy prompt otherwise: no turn starts and their messages are stored anyway (CLAUDE.md privacy policy). A stored
  * row without a response for that button (older rows, prompt buttons) falls through to the normal press handler.
  */
@@ -29,8 +30,9 @@ import { noteBotReply } from '../pipeline/store.js';
 import { rerenderButtonsMessage } from './cards.js';
 import { markdownMessage } from './reply.js';
 import { claimPress, loadReplyButtons, replaceReplyText, setButtonOutcome, setPressedMessageTs, type ReplyButtonsRow } from './reply-buttons-store.js';
-import { REPLY_CHOICE_ACTION, REPLY_QUIET_ACTION, actionTools, buttonPlace, buttonWho, placeText, type ActionStep, type ButtonPlace, type ButtonResponse } from './reply-buttons.js';
-import { runButtonAction } from './button-actions.js';
+import { REPLY_CHOICE_ACTION, REPLY_QUIET_ACTION, actionTools, buttonPlace, buttonWho, parseButtonOutcome, placeText, type ActionStep, type ButtonOutcome, type ButtonPlace, type ButtonResponse } from './reply-buttons.js';
+import { runButtonAction, type StepProgress } from './button-actions.js';
+import { redis } from '../core/redis.js';
 import { hasAgreed } from '../features/privacy.js';
 import { settleWithOutcome } from '../features/outcome-turn.js';
 import { untrusted } from '../tools/util.js';
@@ -57,8 +59,29 @@ async function storePress(channelId: string, threadId: string, userId: string, t
 }
 
 /** Only the requester may press it: true when this presser may not (they were told). Same check: reply-choice.ts. */
-/** An action press without an outcome this long after it started is taken as interrupted: pressing again resumes it. */
+/**
+ * An action press without an outcome this long after it started (per call of the button: several run one after
+ * another) is taken as interrupted: pressing again resumes it.
+ */
 export const RESUME_AFTER_MS = 2 * 60_000;
+/** How long a several-call press keeps its finished steps (for a resume). */
+const STEP_PROGRESS_TTL_S = 7 * 86_400;
+
+/** A several-call press's finished steps, in Redis (`reply-action-steps:<buttons id>`, field = call index). */
+function stepProgress(buttonsId: number): StepProgress {
+  const key = `reply-action-steps:${buttonsId}`;
+  return {
+    load: async () => {
+      const all = await redis.hgetall(key);
+      const out: (ButtonOutcome | null)[] = [];
+      for (const [i, v] of Object.entries(all)) out[Number(i)] = parseButtonOutcome(JSON.parse(v));
+      return out;
+    },
+    save: async (i, outcome) => {
+      await redis.multi().hset(key, String(i), JSON.stringify(outcome)).expire(key, STEP_PROGRESS_TTL_S).exec();
+    },
+  };
+}
 
 async function refuseWrongPresser(ctx: ActionContext, row: ReplyButtonsRow, response: ButtonResponse | null, threadTs: string): Promise<boolean> {
   if (buttonWho(response) !== 'requester' || !row.requesterId || row.requesterId === ctx.userId) return false;
@@ -81,7 +104,7 @@ export async function handleQuietChoice(ctx: ActionContext): Promise<void> {
     // The presser's own action press that never finished (the worker died mid-run): pressing again resumes it. The
     // action's side effect is keyed per buttons row, so a run that did go through isn't repeated.
     const unfinished = response.kind === 'action' && row.pressedBy === ctx.userId && row.pressedIndex === index && !row.outcome;
-    if (unfinished && row.pressedAt.getTime() < Date.now() - RESUME_AFTER_MS) return runAction(ctx, row, response, buttonPlace(response));
+    if (unfinished && row.pressedAt.getTime() < Date.now() - RESUME_AFTER_MS * response.calls.length) return runAction(ctx, row, response, buttonPlace(response));
     return ephemeral(ctx, row.channelId, threadTs, unfinished ? 'Still working on that one.' : ALREADY_ANSWERED_TEXT);
   }
   if (row.expiredAt) return ephemeral(ctx, row.channelId, threadTs, EXPIRED_BUTTONS_TEXT);
@@ -131,7 +154,7 @@ async function postText(row: ReplyButtonsRow, partnerId: string, text: string, k
 
 /** Run an action button's call(s) for a press that was just claimed, show how it went, and tell the agent if it failed. */
 async function runAction(ctx: ActionContext, row: ReplyButtonsRow, r: Extract<ButtonResponse, { kind: 'action' }>, place: ButtonPlace): Promise<void> {
-  const outcome = await runButtonAction(r, { threadId: row.threadId, channelId: row.channelId, speakerId: ctx.userId, key: String(row.id) });
+  const outcome = await runButtonAction(r, { threadId: row.threadId, channelId: row.channelId, speakerId: ctx.userId, key: String(row.id) }, stepProgress(row.id));
   let saved = await setButtonOutcome(row.id, outcome);
   if (!saved) return; // recorded already (a resumed press racing the original run): that run showed it
   const tool = actionTools(r);

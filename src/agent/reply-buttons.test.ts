@@ -62,6 +62,7 @@ beforeEach(() => {
 });
 
 const seen: { key: string; pressKey?: string; say: string }[] = [];
+type ButtonOutcomeT = import('./reply-buttons.js').ButtonOutcome;
 registerButtonAction({
   name: 'unit_echo',
   args: z.object({ say: z.string() }),
@@ -151,6 +152,12 @@ describe('reply buttons: no-turn buttons', () => {
     expect((buttonsSchema.parse([{ label: 'No', fixed_reply: 'ok' }]) as any)[0].fixed_reply).toBe('ok');
     expect((normalizeButtons(buttonsSchema.parse([{ label: 'A', action: { tool: 't', args: '{"x":1}' } }]) as any).responses[0] as any).calls[0].args).toBe('{"x":1}');
     expect(() => buttonsSchema.parse([{ label: 'Both', actions: [{ tool: 't', args: { a: 1 } }, { tool: 't' }] }, { label: 'S', actions: '[{"tool":"t"}]' }])).not.toThrow();
+    // Other shapes models send for `actions`: one object, a list of JSON strings.
+    const odd = buttonsSchema.parse([{ label: 'One', actions: { tool: 't', args: {} } }, { label: 'Str', actions: ['{"tool":"u","args":{"a":1}}', { tool: 'v' }] }]);
+    expect(normalizeButtons(odd as any).responses).toEqual([
+      { kind: 'action', calls: [{ tool: 't', args: '{}' }] },
+      { kind: 'action', calls: [{ tool: 'u', args: '{"a":1}' }, { tool: 'v', args: '{}' }] },
+    ]);
     const json = JSON.stringify(z.toJSONSchema(buttonsSchema));
     for (const word of ['prompt', 'none', 'action', 'actions', 'append', 'replace', 'requester', 'done_text']) expect(json).toContain(word);
   });
@@ -305,6 +312,21 @@ describe('reply buttons: actions', () => {
     const note = { pressedBy: 'U1', pressedLabel: 'All', labels: ['All'], responses: [multi(['t', {}], ['t', {}], ['t', {}])], outcome: part };
     expect(pressedText(note)).toBe("<@U1> pressed *All* · 2 of 3 didn't work");
     expect(pressedText({ ...note, outcome: { ...part, steps: part.steps!.map((s) => ({ ...s, ok: false })) } })).toBe("<@U1> pressed *All* · didn't work");
+  });
+
+  it('a resumed several-call press reuses the steps it recorded and runs only the rest', async () => {
+    const saved: (ButtonOutcomeT | null)[] = [{ ok: true, text: 'said a (earlier)' }];
+    const progress = { load: async () => [...saved], save: async (i: number, o: ButtonOutcomeT) => void (saved[i] = o) };
+    seen.length = 0;
+    const out = await runButtonAction(multi(['unit_echo', { say: 'no' }], ['unit_echo', { say: 'b' }]), { ...ctx, key: '9' }, progress);
+    // Step 1 isn't re-checked (its check would now refuse it) nor re-run.
+    expect(seen).toEqual([{ key: '9:1', pressKey: '9', say: 'b' }]);
+    expect(out.ok).toBe(true);
+    expect(out.steps!.map((x) => x.text)).toEqual(['said a (earlier)', 'said b']);
+    expect(saved[1]).toEqual({ ok: true, text: 'said b' });
+    // Progress that can't be read: every step runs.
+    const broken = { load: () => Promise.reject(new Error('down')), save: () => Promise.reject(new Error('down')) };
+    expect((await runButtonAction(multi(['unit_echo', { say: 'a' }], ['unit_echo', { say: 'b' }]), { ...ctx, key: '10' }, broken)).ok).toBe(true);
   });
 
   it('the failure notice quotes the error as untrusted data', () => {

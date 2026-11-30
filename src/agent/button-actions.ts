@@ -119,17 +119,35 @@ async function runCall(c: ActionCall, ctx: ButtonActionContext & { key: string }
   }
 }
 
+/** Where a several-call press keeps how each finished step went, so a resumed press (the worker died) skips them. */
+export interface StepProgress {
+  load(): Promise<(ButtonOutcome | null | undefined)[]>;
+  save(index: number, outcome: ButtonOutcome): Promise<void>;
+}
+
 /**
  * Run an action button's bound calls for a press, in order. Never throws: a failure is an outcome with ok = false.
  * One call: its outcome. Several: each is checked just before it runs, and a failed one doesn't stop the rest (the
  * calls are fixed and independent, e.g. two emoji uploads); the outcome is ok only if all were, with `steps` saying how
  * each went. Call i > 0 gets the idempotency key `<key>:<i>` (call 0 keeps `key`); `pressKey` is the press's own key.
+ * With `progress`, finished steps are recorded as they go and reused on a resumed press.
  */
-export async function runButtonAction(r: Extract<ButtonResponse, { kind: 'action' }>, ctx: ButtonActionContext & { key: string }): Promise<ButtonOutcome> {
+export async function runButtonAction(r: Extract<ButtonResponse, { kind: 'action' }>, ctx: ButtonActionContext & { key: string }, progress?: StepProgress): Promise<ButtonOutcome> {
   const run = (c: ActionCall, i: number) => runCall(c, { ...ctx, key: i ? `${ctx.key}:${i}` : ctx.key, pressKey: ctx.key });
   if (r.calls.length === 1) return run(r.calls[0]!, 0);
+  const before = (await progress?.load().catch((err) => (log.warn({ err }, 'loading button action progress failed'), null))) ?? [];
   const outs: ButtonOutcome[] = [];
-  for (const [i, c] of r.calls.entries()) outs.push(await run(c, i));
+  for (const [i, c] of r.calls.entries()) {
+    // A resumed press: a step that already finished isn't re-checked or re-run (its check could now fail on what it did).
+    const done = before[i];
+    if (done) {
+      outs.push(done);
+      continue;
+    }
+    const out = await run(c, i);
+    outs.push(out);
+    await progress?.save(i, out).catch((err) => log.warn({ err }, 'saving button action progress failed'));
+  }
   const steps = outs.map((o, i) => ({ tool: r.calls[i]!.tool, ok: o.ok, text: o.text }));
   const ok = outs.every((o) => o.ok);
   const notes = outs.map((o) => o.note).filter(Boolean);

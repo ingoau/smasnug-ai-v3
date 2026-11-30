@@ -239,6 +239,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof
 function actionList(obj: Record<string, unknown>): Record<string, unknown>[] {
   const many = unstring(obj.actions);
   if (Array.isArray(many) && many.length) return many.map(unstring).map((c) => (isObj(c) ? c : {}));
+  if (isObj(many)) return [many];
   const one = unstring(obj.action);
   return isObj(one) ? [one] : [];
 }

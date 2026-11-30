@@ -46,6 +46,9 @@ export const replyFilesSchema = z
  * retry would show the reply twice. Labels are shown as written; code only applies Slack's hard limits and the
  * documented MAX_BUTTONS (normalizeButtonLabels).
  */
+// Loose on purpose (see `action` below): anything else is sorted out by normalizeButtons.
+const actionCallSchema = z.object({ tool: z.string().nullish(), args: z.unknown().optional().describe('The tool\'s arguments, as an object.') }).passthrough();
+
 export const buttonsSchema = z
   .array(
     z.union([
@@ -61,15 +64,13 @@ export const buttonsSchema = z
         text: z.string().nullish().describe('type "text": the short static answer posted on press, e.g. "no worries 👍".'),
         // Loose on purpose: code checks it (normalizeButtons / prepareButtonActions); a schema error would fail a reply
         // whose text already streamed.
-        action: z
-          .object({ tool: z.string().nullish(), args: z.unknown().optional().describe('The tool\'s arguments, as an object.') })
-          .passthrough()
+        action: actionCallSchema
           .nullish()
           .describe(
             `type "action": the tool call to run on press, with its exact arguments (checked now; one that can't run makes it a prompt button and the result says why). Only tools whose description offers a button action can run (${MAX_BUTTONS} buttons max still applies).`,
           ),
         actions: z
-          .union([z.array(z.object({ tool: z.string().nullish(), args: z.unknown().optional().describe('The tool\'s arguments, as an object.') }).passthrough()), z.string()])
+          .union([z.array(z.union([actionCallSchema, z.string()])), actionCallSchema, z.string()])
           .nullish()
           .describe(
             `type "action", instead of \`action\`: several fixed tool calls one press runs in order (at most ${MAX_ACTION_CALLS}), e.g. "Upload both" → [{ "tool": "upload_emoji", "args": { "name": "a", … } }, { "tool": "upload_emoji", "args": { "name": "b", … } }]. Each is checked now (if any can't run, the button becomes a prompt one); on press a failed call doesn't stop the rest, and you hear which failed.`,

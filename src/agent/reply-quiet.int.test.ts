@@ -148,6 +148,9 @@ describe.skipIf(!INTEGRATION)('reply buttons: no-turn presses', () => {
   it('an action button runs its call as the presser, only for the requester, and appends done_text', async () => {
     const { id, ts, row } = await offer([{ label: 'Say it', type: 'action', action: { tool: 'test_echo', args: { say: 'hi' } }, done_text: 'said it ✓' }], 'here it is', 'UQBTR');
     expect(row.responses).toEqual([{ kind: 'action', calls: [{ tool: 'test_echo', args: '{"say":"hi"}' }], done: 'said it ✓' }]);
+    // Stored with the older tool + args too (a worker from before `calls` still runs it).
+    const [raw] = await sql<any[]>`select responses from reply_buttons where id = ${id}`;
+    expect(raw.responses[0]).toMatchObject({ tool: 'test_echo', args: '{"say":"hi"}', calls: [{ tool: 'test_echo' }] });
     expect(row.requesterId).toBe('UQBTR');
 
     // Someone else: refused privately, nothing claimed.
@@ -197,6 +200,8 @@ describe.skipIf(!INTEGRATION)('reply buttons: no-turn presses', () => {
     const saved = (await store.loadReplyButtons(id))!;
     expect(saved.outcome).toMatchObject({ ok: true, steps: [{ tool: 'test_echo', ok: true, text: 'said one' }, { tool: 'test_echo', ok: true, text: 'said two' }] });
     expect(saved.replyText).toBe('two of them\n\nsaid both ✓');
+    const [raw] = await sql<any[]>`select responses from reply_buttons where id = ${id}`;
+    expect(raw.responses[0].tool).toBeUndefined();
   });
 
   it('a several-call button with a failing call still runs the rest and the outcome turn says which failed', async () => {
