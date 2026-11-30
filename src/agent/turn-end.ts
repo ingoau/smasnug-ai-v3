@@ -1,18 +1,18 @@
 /**
- * When a front turn ends on its own: after a step whose visible response (reply / react / unreact) went out, as long
- * as nothing else in that step still needs the model to look at its result. Saves the extra model step that used to
- * exist only to call `end_turn`. Pure, unit-tested (turn-end.test.ts).
+ * When a front turn ends on its own: after a step whose visible response (reply / react / unreact / edit_message /
+ * delete_message) went out, as long as nothing else in that step still needs the model to look at its result. Saves
+ * the extra model step that used to exist only to call `end_turn`. Pure, unit-tested (turn-end.test.ts).
  */
 import { z } from 'zod';
 
-/** `reply` / `react` / `unreact` end the turn when they succeed unless this is true (shared by their schemas). */
+/** The response tools (`reply`, `react`, `unreact`, `edit_message`, `delete_message`) end the turn when they succeed unless this is true (shared by their schemas). */
 export const continueTurnSchema = z
   .boolean()
   .optional()
   .describe('Default false: once this goes out, your turn ends. true = keep working afterwards in this turn (e.g. a short ack before your own lookups).');
 
 /** Tools whose success is the turn's response. Each takes `continue_turn` (default false) to keep the turn going. */
-export const RESPONSE_TOOLS = new Set(['reply', 'react', 'unreact']);
+export const RESPONSE_TOOLS = new Set(['reply', 'react', 'unreact', 'edit_message', 'delete_message']);
 
 /**
  * Tools whose result the model doesn't need to see before the turn can end: bookkeeping and fire-and-forget actions
@@ -44,6 +44,8 @@ export function responseSucceeded(toolName: string, output: unknown): boolean {
   if (toolName === 'reply') return out.startsWith('Replied');
   if (toolName === 'react') return /reacted/i.test(out);
   if (toolName === 'unreact') return out.startsWith('Removed');
+  if (toolName === 'edit_message') return out.startsWith('Edited');
+  if (toolName === 'delete_message') return out.startsWith('Deleted');
   return false;
 }
 

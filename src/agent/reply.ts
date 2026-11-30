@@ -198,7 +198,7 @@ const RETRYABLE_EDIT = new Set(['streaming_state_conflict', 'internal_error', 'f
 export const editRetry = { delaysMs: [300, 1000] };
 
 /** A chat.update / chat.delete of a reply message, retried briefly on transient errors. Throws the last error. */
-async function editMessage(method: 'chat.update' | 'chat.delete', args: Record<string, unknown>): Promise<void> {
+export async function editMessage(method: 'chat.update' | 'chat.delete', args: Record<string, unknown>): Promise<void> {
   // The bot tidying up its own message (an empty or unfinished stream): its deletion keeps the turn's trace.
   if (method === 'chat.delete') await noteSelfDeleted(String(args.channel), String(args.ts));
   for (let attempt = 0; ; attempt++) {
@@ -331,6 +331,15 @@ export class ReplyManager {
   /** True if any reply has started becoming visible (a stream started or a message posted). */
   get anyVisible() {
     return this.delivered > 0 || [...this.entries.values()].some((e) => e.streamTs || e.posting);
+  }
+
+  /**
+   * True if this turn posted (or is streaming) the message: a reply, its overflow, or the open activity message. Those
+   * are still this turn's to finish (final layout, files, plan card), so edit_message / delete_message leave them alone.
+   */
+  isTurnMessage(ts: string): boolean {
+    if (this.layouts.has(ts) || this.lastDelivered?.ts === ts || this.trail?.messageTs === ts) return true;
+    return [...this.entries.values()].some((e) => e.streamTs === ts);
   }
 
   /** True once a reply has been attempted this turn (in progress or delivered, not dropped). */

@@ -53,7 +53,7 @@ const LABELS: Record<string, string> = {
 };
 
 /** Tools that only respond; they never show or change the indicator. */
-const RESPONDING = new Set(['reply', 'react', 'unreact', 'search_emojis', 'end_turn']);
+const RESPONDING = new Set(['reply', 'react', 'unreact', 'edit_message', 'delete_message', 'search_emojis', 'end_turn']);
 /** Bookkeeping (leaving / closing the conversation): not work either, no card flashing after a reply. */
 RESPONDING.add('leave_thread');
 /** Reading a skill's instructions (src/agent/skills.ts) is preparation, not visible work. */
