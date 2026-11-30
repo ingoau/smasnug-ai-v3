@@ -263,7 +263,7 @@ describe('code channels: opening and the agent tools', () => {
     const buttons = await createReplyButtons({ threadId: src.threadId, channelId: src.channelId, turnId: ++turnSeq, key: `t-${rand()}`, labels: ['Move'], responses: [null], requesterId: 'U0ASK' });
     await setButtonsMessage(buttons.id, '1700000000.000200', 'looking');
     const out = await runButtonAction(
-      { kind: 'action', tool: 'move_to_code_channel', args: JSON.stringify({ name: 'login bug' }) },
+      { kind: 'action', calls: [{ tool: 'move_to_code_channel', args: JSON.stringify({ name: 'login bug' }) }] },
       { threadId: src.threadId, channelId: src.channelId, speakerId: 'U0PRESSER', key: String(buttons.id) },
     );
     expect(out.ok).toBe(true);

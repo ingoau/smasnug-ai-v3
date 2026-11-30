@@ -499,7 +499,7 @@ export function registerCodeChannelTools(): void {
     who: 'anyone',
     check: (ctx) => moveCheck(ctx.channelId),
     run: async (ctx, a) => {
-      const buttons = await loadReplyButtons(Number(ctx.key));
+      const buttons = await loadReplyButtons(Number(ctx.pressKey ?? ctx.key));
       if (!buttons?.messageTs) return { ok: false, text: "I couldn't find the reply that button is on." };
       const requesterId = buttons.requesterId ?? ctx.speakerId;
       try {

@@ -121,6 +121,8 @@ if (userbotConfigured()) {
           'Add a custom emoji to this workspace from an image file already in the conversation (GIF, JPEG, PNG, or WEBP). Only when the speaker clearly asks to add one. Then tell them the name. ' +
           'When you show an emoji for review first (e.g. one you made), don\'t ask them to say the word: put an action button on that reply that uploads it on press, e.g. ' +
           '{ "label": "Upload it", "type": "action", "action": { "tool": "upload_emoji", "args": { "name": "cat_wave", "file_id": "file_…" } }, "done_text": "uploaded, :cat_wave: is live" }. ' +
+          'Showing several? One button can upload them all: "actions" instead of "action", one upload_emoji call per emoji, e.g. ' +
+          '{ "label": "Upload both", "type": "action", "actions": [{ "tool": "upload_emoji", "args": { "name": "cat_wave", "file_id": "file_…" } }, { "tool": "upload_emoji", "args": { "name": "cat_nod", "file_id": "file_…" } }] }. ' +
           'Call this tool directly when they already asked to upload it as is.',
         inputSchema: uploadArgs,
         execute: async ({ name, file_id }) => uploadEmoji(ctx, name, file_id),
