@@ -72,6 +72,28 @@ describe.skipIf(!INTEGRATION)('tool-call reference (DB)', () => {
     expect(await tc.getToolResult(s.threadId, 'U_A', null, `"${id}"`)).toContain(`Tool call ${id}`);
   });
 
+  it("a save_credential call's secrets are never stored or returned", async () => {
+    const s = await seed();
+    const id = tc.newToolCallId();
+    const secret = 'sk_live_tool_calls_secret_42';
+    const totp = 'JBSWY3DPEHPK3PXP';
+    await save(s, [
+      {
+        id,
+        tool: 'save_credential',
+        input: { name: 'gh', type: 'login', username: 'me@x.com', password: secret, totp, value: secret },
+        output: `Saved "gh" (${secret}). Don't repeat the secret anywhere.`,
+      },
+    ]);
+    const [row] = await sql<{ input: string; output: string }[]>`select input, output from tool_calls where id = ${id}`;
+    expect(`${row!.input}${row!.output}`).not.toContain(secret);
+    expect(`${row!.input}${row!.output}`).not.toContain(totp);
+    expect(JSON.parse(row!.input)).toMatchObject({ name: 'gh', username: 'me@x.com', password: '[redacted]', totp: '[redacted]', value: '[redacted]' });
+    const text = await tc.getToolResult(s.threadId, 'U_A', null, id);
+    expect(text).toContain('Saved "gh"');
+    expect(text).not.toContain(secret);
+  });
+
   it('errors and unfinished calls are stored too', async () => {
     const s = await seed();
     const [a, b] = [tc.newToolCallId(), tc.newToolCallId()];

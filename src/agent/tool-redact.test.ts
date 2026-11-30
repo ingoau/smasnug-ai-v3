@@ -34,6 +34,22 @@ describe('secret tool inputs', () => {
     expect(out[0]!.args).toContain(REDACTED);
   });
 
+  it('the tool-call reference (tool_calls) never holds the secret: input redacted, output scrubbed, errors dropped', async () => {
+    const { storedForm } = await import('./tool-calls.js');
+    const ok = storedForm({ tool: 'save_credential', input: call, output: `Saved "k" (login for ${SECRET}, ${encodeURIComponent(SECRET)}).` });
+    expect(ok.input).not.toContain(SECRET);
+    expect(ok.input).toContain(REDACTED);
+    expect(JSON.parse(ok.input)).toMatchObject({ name: 'k', username: 'me@x.com' });
+    expect(ok.output).not.toContain(SECRET);
+    expect(ok.output).not.toContain('JBSWY3DPEHPK3PXP');
+    expect(ok.output).toContain('Saved "k"');
+    // An error can echo the input (e.g. a schema error): nothing of it is kept.
+    const err = storedForm({ tool: 'save_credential', input: `{"password":"${SECRET}"`, output: `Invalid input: {"password":"${SECRET}"`, isError: true });
+    expect(err).toEqual({ input: REDACTED, output: REDACTED });
+    // Other tools: kept as they are.
+    expect(storedForm({ tool: 'fetch_url', input: { url: 'https://x.test/a' }, output: 'page text' })).toEqual({ input: '{"url":"https://x.test/a"}', output: 'page text' });
+  });
+
   it('traces never hold the secret', () => {
     const r = new TraceRecorder();
     r.ingest({ type: 'start-step' });
