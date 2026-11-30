@@ -154,6 +154,11 @@ export async function applyDelete(channelId: string, ts: string): Promise<{ thre
     await sql`delete from traces where channel_id = ${channelId} and coalesce(finished_at, now()) >= to_timestamp(${ts}::numeric)`.catch((err) =>
       log.warn({ err }, 'dropping traces of a deleted message failed'),
     );
+    // Stored tool calls (get_tool_result, src/agent/tool-calls.ts): the same rule as traces. Ones of a turn still in
+    // flight are dropped when saved (saveToolCalls checks deleted_at).
+    await sql`delete from tool_calls where channel_id = ${channelId} and created_at >= to_timestamp(${ts}::numeric)`.catch((err) =>
+      log.warn({ err }, 'dropping tool calls of a deleted message failed'),
+    );
     // Failure reports (src/features/failures/) quote messages and summarise the conversation: the same rule, plus any
     // report quoting it (a merge can add a later message's quote to an older report without changing its created_at).
     await sql`

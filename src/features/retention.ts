@@ -75,6 +75,15 @@ export async function runRetention(now = Date.now()): Promise<Record<string, num
             and m.deleted_at >= t.created_at and to_timestamp(m.ts::numeric) <= coalesce(t.finished_at, now()))
         returning t.id`,
   );
+  // Stored tool calls (get_tool_result, src/agent/tool-calls.ts) hold the same kind of copies: the same rules.
+  await run('tool_calls', sql`delete from tool_calls where created_at < ${older(long)} returning id`);
+  await run(
+    'tool_calls_deleted',
+    sql`delete from tool_calls t where exists (
+          select 1 from messages m where m.channel_id = t.channel_id and m.deleted and m.deleted_at is not null
+            and m.deleted_at >= t.started_at and to_timestamp(m.ts::numeric) <= t.created_at)
+        returning t.id`,
+  );
   await run(
     'prompt_versions',
     sql`delete from prompt_versions p where p.created_at < ${older(long)} and not exists (select 1 from traces t where t.prompt_hash = p.hash) returning hash`,

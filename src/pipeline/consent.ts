@@ -270,6 +270,8 @@ export async function handlePrivacyWithdraw(ctx: ActionContext): Promise<void> {
   });
   // Again, for a failure review that loaded their messages before they were deleted and filed after the first pass.
   await sql`delete from failure_reports where speaker_id = ${userId} or evidence @> ${sql.json([{ userId }] as any)}`;
+  // The stored tool calls of their turns (get_tool_result, src/agent/tool-calls.ts), after their turns were stopped.
+  await sql`delete from tool_calls where author_id = ${userId}`;
   log.info({ userId, wasAgreed, facts, messages: deleted, of: msgs.length, files, codeChannelSeeds, credentials, subagents }, 'privacy: consent withdrawn, data deleted');
   await publishHome(userId);
   const text =
