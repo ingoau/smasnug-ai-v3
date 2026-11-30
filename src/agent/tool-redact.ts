@@ -2,7 +2,9 @@
  * Tool inputs that hold secrets (docs/vault.md, "Keeping secrets away from the model"). The model passed them in its
  * call, but they must never be persisted or shown again: the `turn_tools` thread event (and so the next turn's
  * <previous_turn_tools>), traces and eval exports, a subagent's stored history, logs. Every place that stores or shows
- * a tool call's input runs it through redactToolInput first.
+ * a tool call's input runs it through redactToolInput first. Exception, by the admin's decision: the tool-call
+ * reference (`tool_calls`, get_tool_result, src/agent/tool-calls.ts) stores front inputs unredacted, readable back
+ * only by the same speaker in the same thread (docs/vault.md).
  */
 
 export const REDACTED = '[redacted]';

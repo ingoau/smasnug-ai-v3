@@ -1150,14 +1150,15 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
   } finally {
     if (stopPoll) clearInterval(stopPoll);
     // Each reported call is stored with its input and output under a stable id (get_tool_result, tool-calls.ts).
-    const toStore = reportedToolCalls(turnCalls).map((c) => ({ ...c, id: newToolCallId() }));
+    // get_tool_result's own calls aren't stored again (a copy of a copy that would only extend its retention).
+    const toStore = reportedToolCalls(turnCalls).map((c) => ({ ...c, id: c.tool === 'get_tool_result' ? '' : newToolCallId() }));
     const stored = await saveToolCalls({
       threadId: turn.threadId,
       turnId,
       authorId: turn.authorId,
       ephemeral: Boolean(turn.ephemeral),
       startedAt,
-      calls: toStore.map((c) => ({ id: c.id, tool: c.tool, input: c.args, ...callResults.get(c.callId) })),
+      calls: toStore.filter((c) => c.id).map((c) => ({ id: c.id, tool: c.tool, input: c.args, ...callResults.get(c.callId) })),
     });
     const reported = summarizeToolCalls(toStore.map((c) => ({ tool: c.tool, args: c.args, id: stored.has(c.id) ? c.id : undefined })));
     if (reported.length) await appendEvent(turn.threadId, 'turn_tools', 'bot', { turnId, calls: reported }).catch((err) => log.warn({ err }, 'turn_tools event failed'));

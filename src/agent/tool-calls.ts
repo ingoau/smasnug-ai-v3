@@ -80,7 +80,8 @@ type StoredCall = { id: string; tool: string; input: string; output: string | nu
  * private turn of theirs (`viewer` = the current turn's private author, else null). Anything else reads as not found.
  */
 export async function findToolCall(threadId: string, speakerId: string, viewer: string | null, id: string): Promise<StoredCall | null> {
-  const key = id.trim().toLowerCase();
+  // As shown (`[tc_…]`), quoted, or bare.
+  const key = id.trim().replace(/^[\["'`\s]+|[\]"'`\s]+$/g, '').toLowerCase();
   if (!ID_RE.test(key)) return null;
   const [row] = await sql<StoredCall[]>`
     select id, tool, input, output, is_error, created_at, turn_id::int as turn_id from tool_calls
