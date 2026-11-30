@@ -197,10 +197,13 @@ const RETRYABLE_EDIT = new Set(['streaming_state_conflict', 'internal_error', 'f
 /** Backoff between attempts (tests shorten it). */
 export const editRetry = { delaysMs: [300, 1000] };
 
-/** A chat.update / chat.delete of a reply message, retried briefly on transient errors. Throws the last error. */
-export async function editMessage(method: 'chat.update' | 'chat.delete', args: Record<string, unknown>): Promise<void> {
+/**
+ * A chat.update / chat.delete of a reply message, retried briefly on transient errors. Throws the last error.
+ * `selfDeleted: false`: a deletion that is not tidying up (delete_message) drops records like any deleted message.
+ */
+export async function editMessage(method: 'chat.update' | 'chat.delete', args: Record<string, unknown>, opts: { selfDeleted?: boolean } = {}): Promise<void> {
   // The bot tidying up its own message (an empty or unfinished stream): its deletion keeps the turn's trace.
-  if (method === 'chat.delete') await noteSelfDeleted(String(args.channel), String(args.ts));
+  if (method === 'chat.delete' && opts.selfDeleted !== false) await noteSelfDeleted(String(args.channel), String(args.ts));
   for (let attempt = 0; ; attempt++) {
     try {
       await slackCall(method, args);

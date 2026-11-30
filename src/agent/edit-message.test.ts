@@ -7,7 +7,8 @@ import { threadIdOf } from '../core/events.js';
 import { toolsFor, type ToolContext } from '../core/tools.js';
 import { upsertThread } from '../pipeline/store.js';
 import { editRetry } from './reply.js';
-import { deleteOwnMessage, editOwnMessage } from './edit-message.js';
+import { deleteOwnMessage, editOwnMessage, keepVisible } from './edit-message.js';
+import { isHiddenMessage } from '../pipeline/guidelines.js';
 import { endsTurnAfterStep, responseSucceeded } from './turn-end.js';
 import { PRIVATE_HIDDEN_TOOLS } from './private-reply.js';
 
@@ -59,6 +60,8 @@ afterAll(async () => {
   await sql`delete from reply_buttons where channel_id = ${channel}`;
   await sql`delete from cards where channel_id = ${channel}`;
   await sql`delete from sent_messages where channel_id = ${channel}`;
+  await sql`delete from ephemeral_replies where channel_id = ${channel}`;
+  await sql`delete from messages where channel_id = ${channel}`;
   await sql`delete from threads where id in (${threadId}, ${otherThreadId})`;
   await sql.end();
   redis.disconnect();
@@ -114,7 +117,22 @@ describe('edit_message', () => {
     expect(await deleteOwnMessage(ctx(), card)).toMatch(/^Not deleted: that is a plan card/);
     const relay = await message({ username: 'smasnug ai · from #general' });
     expect(await editOwnMessage(ctx(), relay, 'x')).toMatch(/parent thread's words/);
-    expect(calls.filter((c) => [sent, card, relay].includes(c.args.ts))).toHaveLength(0);
+    const shared = await message();
+    await sql`insert into ephemeral_replies (thread_id, channel_id, user_id, text, shared_ts) values (${threadId}, ${channel}, 'U0INGO', 'hi', ${shared})`;
+    expect(await editOwnMessage(ctx(), shared, 'x')).toMatch(/private answer its asker shared/);
+    expect(calls.filter((c) => [sent, card, relay, shared].includes(c.args.ts))).toHaveLength(0);
+  });
+
+  it('keeps a message that starts with a ## heading visible', async () => {
+    const ts = await message();
+    expect(await editOwnMessage(ctx(), ts, '## Results\nall good')).toMatch(/^Edited/);
+    const [u] = updates(ts);
+    // The echo of a `##` text would read as the invisible prefix (handled as a deletion); the blocks keep the heading.
+    expect(isHiddenMessage(u!.args.text)).toBe(false);
+    expect(JSON.stringify(u!.args.blocks)).toContain('## Results');
+    expect(isHiddenMessage((await stored(ts))?.text)).toBe(false);
+    expect(keepVisible('-- note')).not.toBe('-- note');
+    expect(keepVisible('plain')).toBe('plain');
   });
 
   it('keeps quick-reply buttons and stores the new text for later re-renders', async () => {
@@ -141,6 +159,17 @@ describe('edit_message', () => {
     expect(JSON.stringify(updates(ts).at(-1)?.args.blocks)).toContain('card reply, fixed');
   });
 
+  it("reports Slack refusing a plan card message's edit and keeps the stored text", async () => {
+    const ts = await message();
+    const [c] = await sql<{ id: number }[]>`
+      insert into cards (thread_id, channel_id, message_ts, reply_text, frozen) values (${threadId}, ${channel}, ${ts}, 'old text', true) returning id`;
+    failWith = 'msg_too_long';
+    expect(await editOwnMessage(ctx(), ts, 'way too long')).toBe('Not edited: the new text is too long.');
+    const [row] = await sql<{ replyText: string }[]>`select reply_text from cards where id = ${c!.id}`;
+    expect(row?.replyText).toBe('old text');
+    expect((await stored(ts))?.text).toBe('old text');
+  });
+
   it("reports Slack's refusal and leaves the stored copy", async () => {
     const ts = await message();
     failWith = 'message_not_found';
@@ -162,10 +191,18 @@ describe('delete_message', () => {
     expect(await stored(ts)).toMatchObject({ deleted: true, text: '' });
     const [row] = await sql<{ expiredAt: Date | null }[]>`select expired_at from reply_buttons where id = ${b!.id}`;
     expect(row?.expiredAt).not.toBeNull();
-    // The bot's own deletion: the echo keeps the thread's traces (pipeline/store.ts applyDelete).
-    expect(await redis.get(`self-deleted:${channel}:${ts}`)).toBe('1');
+    // Not marked as tidying up: the echo drops records that may hold it, like any deleted message (applyDelete).
+    expect(await redis.get(`self-deleted:${channel}:${ts}`)).toBeNull();
     expect(turn.visible.has('edit')).toBe(true);
     expect(responseSucceeded('delete_message', out)).toBe(true);
+  });
+
+  it("refuses the thread's root (deleting it would end the thread) but may edit it", async () => {
+    await sql`insert into messages (channel_id, ts, thread_id, user_id, bot_id, text) values (${channel}, ${rootTs}, ${threadId}, 'UBOT', 'BBOT', 'root')
+      on conflict do nothing`;
+    expect(await deleteOwnMessage(ctx(), rootTs)).toMatch(/^Not deleted: that message starts this thread/);
+    expect(deletes(rootTs)).toHaveLength(0);
+    expect(await editOwnMessage(ctx(), rootTs, 'root, fixed')).toMatch(/^Edited/);
   });
 
   it("refuses other people's messages and already deleted ones", async () => {

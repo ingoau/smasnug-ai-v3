@@ -4,8 +4,12 @@
  *
  * Only the bot's ordinary messages in this thread qualify. Left alone: other people's and bots' messages, this turn's
  * own reply (still being finished: final layout, files, plan card), standalone plan cards, approval cards, live
- * preview messages, send_message posts (attributed to the person who asked) and a code channel's parent posts (the
- * parent thread's words). Hidden in private (`!p`) turns: the change would be public.
+ * preview messages, shared private answers, send_message posts (attributed to the person who asked), a code channel's
+ * parent posts (the parent thread's words) and the moderators' channel. The thread's root can be edited, not deleted
+ * (that ends the thread). Hidden in private (`!p`) turns: the change would be public.
+ *
+ * A deletion drops the records that may hold the message (traces, failure reports) like any deleted message
+ * (PRIVACY.md): it isn't marked as the bot tidying up (noteSelfDeleted).
  *
  * An edit keeps the message's extras (charts, tables, images…), quick-reply buttons and plan card: a message whose
  * layout is rebuilt from the DB (cards.reply_text, reply_buttons.reply_text) gets the new text there too, so a later
@@ -20,12 +24,12 @@ import { getBotIdentity, slackErrorCode } from '../core/slack.js';
 import { registerTool, type ToolContext } from '../core/tools.js';
 import { log } from '../log.js';
 import { normalizeTs } from '../tools/util.js';
-import { neutralizeBroadcasts } from '../pipeline/guidelines.js';
+import { isHiddenMessage, neutralizeBroadcasts } from '../pipeline/guidelines.js';
 import { isParentPostUsername } from '../features/code-channels/parent-message.js';
 import { continueTurnSchema } from './turn-end.js';
 import { privateViewer, type FrontTurnState } from './turn-state.js';
 import { editMessage } from './reply.js';
-import { renderCardNow, rerenderButtonsMessage } from './cards.js';
+import { renderCardWithReplyText, rerenderButtonsMessage, scheduleCardRender } from './cards.js';
 import { loadReplyButtons, messageHasLiveCard, setReplyText } from './reply-buttons-store.js';
 import { extrasForMessage } from './charts-store.js';
 import { extrasFallback, footerBlock, replyBody } from './rich-blocks.js';
@@ -57,6 +61,9 @@ export async function checkOwnMessage(ctx: ToolContext, rawTs: string | undefine
   if (privateViewer(ctx)) return no('this is a private answer; changes to thread messages would be public.');
   const ts = normalizeTs(rawTs);
   if (!ts) return no('give message_ts, the bracketed ts of your message in the thread context (e.g. 1790000000.000100).');
+  if (env.MOD_CHANNEL_ID && ctx.channelId === env.MOD_CHANNEL_ID) return no("messages in the moderators' channel are moderation records.");
+  // Deleting the root ends the thread for everyone (intake handleRootDeleted): an edit is enough.
+  if (verb === 'delete' && ts === ctx.threadTs) return no('that message starts this thread; deleting it would end the conversation. Edit it instead.');
   const turn = ctx.extras.agentTurn as FrontTurnState | undefined;
   if (turn?.replies.isTurnMessage(ts)) return no("that is this turn's own reply, still being finished; send a short follow-up reply instead.");
   const [m] = await sql<{ threadId: string | null; userId: string | null; botId: string | null; username: string | null; deleted: boolean }[]>`
@@ -66,9 +73,10 @@ export async function checkOwnMessage(ctx: ToolContext, rawTs: string | undefine
   const own = Boolean((m.botId && m.botId === bot.botId) || (m.userId && m.userId === bot.userId));
   if (!own) return no(`${ts} isn't your message; you can only ${verb} your own.`);
   if (isParentPostUsername(m.username, env.BOT_DISPLAY_NAME)) return no("that message passes on the parent thread's words; it isn't yours to change.");
-  const [p] = await sql<{ sent: boolean; card: boolean; approval: boolean; preview: boolean }[]>`
+  const [p] = await sql<{ sent: boolean; card: boolean; approval: boolean; preview: boolean; shared: boolean }[]>`
     select
       exists (select 1 from sent_messages where channel_id = ${ctx.channelId} and ts = ${ts}) as sent,
+      exists (select 1 from ephemeral_replies where channel_id = ${ctx.channelId} and shared_ts = ${ts}) as shared,
       exists (select 1 from cards where channel_id = ${ctx.channelId} and message_ts = ${ts} and reply_text is null) as card,
       exists (select 1 from vault_approvals where card_channel = ${ctx.channelId} and card_ts = ${ts}) as approval,
       exists (select 1 from previews where thread_id = ${ctx.threadId} and message_ts = ${ts}) as preview`;
@@ -76,14 +84,24 @@ export async function checkOwnMessage(ctx: ToolContext, rawTs: string | undefine
   if (p?.card) return no('that is a plan card; it updates itself.');
   if (p?.approval) return no('that is an approval card; it updates itself.');
   if (p?.preview) return no('that is a live preview message; it updates itself.');
+  if (p?.shared) return no('that is a private answer its asker shared to the thread; it is theirs now.');
   // A plan card in that message still tracks running subagents: deleting it would lose their progress.
   if (verb === 'delete' && (await messageHasLiveCard(ctx.channelId, ts, -1))) return no('that message carries a plan card with subagents still running.');
   return { ts };
 }
 
 /**
- * Rewrite a reply message with new markdown text, keeping its extras, buttons and plan card. Throws Slack's error
- * (only the plain path can see it; a plan card render logs its own failures).
+ * A message's fallback text kept visible: Slack's echo of a message whose text starts with `##` / `--` (a markdown
+ * heading) would read as the workspace's "invisible" prefix and be handled as a deletion (intake handleEdit). A zero-width
+ * space in front of the plain text only; the blocks render as written.
+ */
+export function keepVisible(text: string): string {
+  return isHiddenMessage(text) ? `\u200b${text}` : text;
+}
+
+/**
+ * Rewrite a reply message with new markdown text, keeping its extras, buttons and plan card. Throws Slack's error, and
+ * stores the new text only once Slack took it.
  */
 export async function rewriteReply(channelId: string, ts: string, text: string): Promise<{ fallback: string }> {
   const [card] = await sql<{ id: number }[]>`
@@ -91,12 +109,14 @@ export async function rewriteReply(channelId: string, ts: string, text: string):
   const [buttons] = await sql<{ id: number }[]>`
     select id from reply_buttons where channel_id = ${channelId} and message_ts = ${ts} order by id desc limit 1`;
   const extras = await extrasForMessage(channelId, ts);
-  const fallback = extrasFallback(text, extras);
+  const fallback = keepVisible(extrasFallback(text, extras));
   if (card) {
-    // The message is rendered from its plan card (reply text, buttons, extras): change the stored text, then render.
+    // The message is rendered from its plan card (reply text, buttons, extras): render it with the new text, then store
+    // the text so later renders keep it (a render that raced this one is settled by the scheduled one).
+    await renderCardWithReplyText(Number(card.id), text, keepVisible);
     await sql`update cards set reply_text = ${text} where channel_id = ${channelId} and message_ts = ${ts} and reply_text is not null`;
     if (buttons) await setReplyText(Number(buttons.id), text);
-    await renderCardNow(Number(card.id));
+    await scheduleCardRender(Number(card.id));
     return { fallback };
   }
   if (buttons) {
@@ -140,8 +160,8 @@ export async function deleteOwnMessage(ctx: ToolContext, rawTs: string | undefin
   if ('reason' in target) return target.reason;
   const { ts } = target;
   try {
-    // Marked as the bot's own deletion (editMessage → noteSelfDeleted): the thread's traces stay.
-    await editMessage('chat.delete', { channel: ctx.channelId, ts });
+    // Not marked as the bot tidying up: the echo drops what may hold the message, like any deleted message.
+    await editMessage('chat.delete', { channel: ctx.channelId, ts }, { selfDeleted: false });
   } catch (err) {
     const code = slackErrorCode(err);
     log.info({ err, code, ts, turnId: ctx.turnId }, 'delete_message failed');
@@ -150,8 +170,8 @@ export async function deleteOwnMessage(ctx: ToolContext, rawTs: string | undefin
   // Whatever rendered into that message stops: plan cards lose it, its quick-reply buttons are retired.
   await sql`update cards set message_ts = null where channel_id = ${ctx.channelId} and message_ts = ${ts}`;
   await sql`update reply_buttons set expired_at = coalesce(expired_at, now()) where channel_id = ${ctx.channelId} and message_ts = ${ts}`;
-  // The stored copy goes now (Slack's message_deleted echo does the same), so the rest of this turn doesn't see it.
-  await sql`update messages set text = '', files = '[]'::jsonb, attachments = '[]'::jsonb, deleted = true where channel_id = ${ctx.channelId} and ts = ${ts}`;
+  // Hidden from the rest of this turn now; Slack's message_deleted echo clears the stored copy and its files.
+  await sql`update messages set text = '', deleted = true where channel_id = ${ctx.channelId} and ts = ${ts}`;
   await appendEvent(ctx.threadId, 'bot_delete', 'bot', { ts, turnId: ctx.turnId ?? null });
   (ctx.extras.agentTurn as FrontTurnState | undefined)?.visible.add('edit');
   return `${DELETED} your message ${ts}.`;
