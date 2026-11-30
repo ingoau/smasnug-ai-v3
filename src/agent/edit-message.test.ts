@@ -7,7 +7,8 @@ import { threadIdOf } from '../core/events.js';
 import { toolsFor, type ToolContext } from '../core/tools.js';
 import { upsertThread } from '../pipeline/store.js';
 import { editRetry } from './reply.js';
-import { deleteOwnMessage, editOwnMessage, keepVisible } from './edit-message.js';
+import { deleteOwnMessage, editOwnMessage } from './edit-message.js';
+import { extrasFallback, keepVisible } from './rich-blocks.js';
 import { isHiddenMessage } from '../pipeline/guidelines.js';
 import { endsTurnAfterStep, responseSucceeded } from './turn-end.js';
 import { PRIVATE_HIDDEN_TOOLS } from './private-reply.js';
@@ -61,6 +62,9 @@ afterAll(async () => {
   await sql`delete from cards where channel_id = ${channel}`;
   await sql`delete from sent_messages where channel_id = ${channel}`;
   await sql`delete from ephemeral_replies where channel_id = ${channel}`;
+  await sql`delete from vault_approvals where card_channel = ${channel}`;
+  await sql`delete from previews where thread_id = ${threadId}`;
+  await sql`delete from subagents where thread_id = ${threadId}`;
   await sql`delete from messages where channel_id = ${channel}`;
   await sql`delete from threads where id in (${threadId}, ${otherThreadId})`;
   await sql.end();
@@ -120,7 +124,14 @@ describe('edit_message', () => {
     const shared = await message();
     await sql`insert into ephemeral_replies (thread_id, channel_id, user_id, text, shared_ts) values (${threadId}, ${channel}, 'U0INGO', 'hi', ${shared})`;
     expect(await editOwnMessage(ctx(), shared, 'x')).toMatch(/private answer its asker shared/);
-    expect(calls.filter((c) => [sent, card, relay, shared].includes(c.args.ts))).toHaveLength(0);
+    const approval = await message();
+    await sql`insert into vault_approvals (owner_id, kind, mode, thread_id, title, card_channel, card_ts, expires_at)
+      values ('U0INGO', 'fetch', 'wait', ${threadId}, 'Use a key', ${channel}, ${approval}, now() + interval '1 hour')`;
+    expect(await editOwnMessage(ctx(), approval, 'x')).toMatch(/approval card/);
+    const preview = await message();
+    await sql`insert into previews (id, thread_id, requester_id, title, status, message_ts) values (${`pv_${preview}`}, ${threadId}, 'U0INGO', 'site', 'live', ${preview})`;
+    expect(await deleteOwnMessage(ctx(), preview)).toMatch(/live preview message/);
+    expect(calls.filter((c) => [sent, card, relay, shared, approval, preview].includes(c.args.ts))).toHaveLength(0);
   });
 
   it('keeps a message that starts with a ## heading visible', async () => {
@@ -133,6 +144,21 @@ describe('edit_message', () => {
     expect(isHiddenMessage((await stored(ts))?.text)).toBe(false);
     expect(keepVisible('-- note')).not.toBe('-- note');
     expect(keepVisible('plain')).toBe('plain');
+    // Every reply fallback goes through it: card and button re-renders too.
+    expect(isHiddenMessage(extrasFallback('## Heading', null))).toBe(false);
+  });
+
+  it('keeps ## headings visible on buttons and plan card messages', async () => {
+    const withButtons = await message();
+    await sql`insert into reply_buttons (thread_id, channel_id, turn_id, idempotency_key, labels, message_ts, reply_text)
+      values (${threadId}, ${channel}, 7, ${`hidden-test:${withButtons}`}, ${sql.json(['Yes'])}, ${withButtons}, 'old text')`;
+    expect(await editOwnMessage(ctx(), withButtons, '## Buttons')).toMatch(/^Edited/);
+    expect(updates(withButtons).every((u) => !isHiddenMessage(u.args.text))).toBe(true);
+    const withCard = await message();
+    await sql`insert into cards (thread_id, channel_id, message_ts, reply_text, frozen) values (${threadId}, ${channel}, ${withCard}, 'old text', true)`;
+    expect(await editOwnMessage(ctx(), withCard, '-- Card')).toMatch(/^Edited/);
+    expect(updates(withCard).length).toBeGreaterThan(0);
+    expect(updates(withCard).every((u) => !isHiddenMessage(u.args.text))).toBe(true);
   });
 
   it('keeps quick-reply buttons and stores the new text for later re-renders', async () => {
@@ -203,6 +229,16 @@ describe('delete_message', () => {
     expect(await deleteOwnMessage(ctx(), rootTs)).toMatch(/^Not deleted: that message starts this thread/);
     expect(deletes(rootTs)).toHaveLength(0);
     expect(await editOwnMessage(ctx(), rootTs, 'root, fixed')).toMatch(/^Edited/);
+  });
+
+  it('refuses a message whose plan card still has subagents running', async () => {
+    const ts = await message();
+    const [c] = await sql<{ id: number }[]>`insert into cards (thread_id, channel_id, message_ts, reply_text) values (${threadId}, ${channel}, ${ts}, 'working') returning id`;
+    const sa = `sa_${ts.replace('.', '')}`;
+    await sql`insert into subagents (id, thread_id, owner_id, title) values (${sa}, ${threadId}, 'U0INGO', 'task')`;
+    await sql`insert into runs (subagent_id, thread_id, instructions, status, card_id) values (${sa}, ${threadId}, 'go', 'running', ${c!.id})`;
+    expect(await deleteOwnMessage(ctx(), ts)).toMatch(/subagents still running/);
+    expect(deletes(ts)).toHaveLength(0);
   });
 
   it("refuses other people's messages and already deleted ones", async () => {

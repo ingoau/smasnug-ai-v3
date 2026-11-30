@@ -24,7 +24,7 @@ import { getBotIdentity, slackErrorCode } from '../core/slack.js';
 import { registerTool, type ToolContext } from '../core/tools.js';
 import { log } from '../log.js';
 import { normalizeTs } from '../tools/util.js';
-import { isHiddenMessage, neutralizeBroadcasts } from '../pipeline/guidelines.js';
+import { neutralizeBroadcasts } from '../pipeline/guidelines.js';
 import { isParentPostUsername } from '../features/code-channels/parent-message.js';
 import { continueTurnSchema } from './turn-end.js';
 import { privateViewer, type FrontTurnState } from './turn-state.js';
@@ -62,8 +62,6 @@ export async function checkOwnMessage(ctx: ToolContext, rawTs: string | undefine
   const ts = normalizeTs(rawTs);
   if (!ts) return no('give message_ts, the bracketed ts of your message in the thread context (e.g. 1790000000.000100).');
   if (env.MOD_CHANNEL_ID && ctx.channelId === env.MOD_CHANNEL_ID) return no("messages in the moderators' channel are moderation records.");
-  // Deleting the root ends the thread for everyone (intake handleRootDeleted): an edit is enough.
-  if (verb === 'delete' && ts === ctx.threadTs) return no('that message starts this thread; deleting it would end the conversation. Edit it instead.');
   const turn = ctx.extras.agentTurn as FrontTurnState | undefined;
   if (turn?.replies.isTurnMessage(ts)) return no("that is this turn's own reply, still being finished; send a short follow-up reply instead.");
   const [m] = await sql<{ threadId: string | null; userId: string | null; botId: string | null; username: string | null; deleted: boolean }[]>`
@@ -73,6 +71,8 @@ export async function checkOwnMessage(ctx: ToolContext, rawTs: string | undefine
   const own = Boolean((m.botId && m.botId === bot.botId) || (m.userId && m.userId === bot.userId));
   if (!own) return no(`${ts} isn't your message; you can only ${verb} your own.`);
   if (isParentPostUsername(m.username, env.BOT_DISPLAY_NAME)) return no("that message passes on the parent thread's words; it isn't yours to change.");
+  // Deleting the root ends the thread for everyone (intake handleRootDeleted): an edit is enough.
+  if (verb === 'delete' && ts === ctx.threadTs) return no('that message starts this thread; deleting it would end the conversation. Edit it instead.');
   const [p] = await sql<{ sent: boolean; card: boolean; approval: boolean; preview: boolean; shared: boolean }[]>`
     select
       exists (select 1 from sent_messages where channel_id = ${ctx.channelId} and ts = ${ts}) as sent,
@@ -91,15 +91,6 @@ export async function checkOwnMessage(ctx: ToolContext, rawTs: string | undefine
 }
 
 /**
- * A message's fallback text kept visible: Slack's echo of a message whose text starts with `##` / `--` (a markdown
- * heading) would read as the workspace's "invisible" prefix and be handled as a deletion (intake handleEdit). A zero-width
- * space in front of the plain text only; the blocks render as written.
- */
-export function keepVisible(text: string): string {
-  return isHiddenMessage(text) ? `\u200b${text}` : text;
-}
-
-/**
  * Rewrite a reply message with new markdown text, keeping its extras, buttons and plan card. Throws Slack's error, and
  * stores the new text only once Slack took it.
  */
@@ -109,11 +100,11 @@ export async function rewriteReply(channelId: string, ts: string, text: string):
   const [buttons] = await sql<{ id: number }[]>`
     select id from reply_buttons where channel_id = ${channelId} and message_ts = ${ts} order by id desc limit 1`;
   const extras = await extrasForMessage(channelId, ts);
-  const fallback = keepVisible(extrasFallback(text, extras));
+  const fallback = extrasFallback(text, extras);
   if (card) {
     // The message is rendered from its plan card (reply text, buttons, extras): render it with the new text, then store
     // the text so later renders keep it (a render that raced this one is settled by the scheduled one).
-    await renderCardWithReplyText(Number(card.id), text, keepVisible);
+    await renderCardWithReplyText(Number(card.id), text);
     await sql`update cards set reply_text = ${text} where channel_id = ${channelId} and message_ts = ${ts} and reply_text is not null`;
     if (buttons) await setReplyText(Number(buttons.id), text);
     await scheduleCardRender(Number(card.id));

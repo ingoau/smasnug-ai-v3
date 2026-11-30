@@ -15,7 +15,7 @@
  * streaming). Limits are Slack's (docs.slack.dev block reference), applied here.
  */
 import { z } from 'zod';
-import { neutralizeBroadcasts } from '../pipeline/guidelines.js';
+import { isHiddenMessage, neutralizeBroadcasts } from '../pipeline/guidelines.js';
 import { sliceUnits } from '../tools/util.js';
 import { chartSummary, normalizeCharts, type DataVisualizationBlock } from './charts.js';
 import { MAX_FALLBACK_TEXT, markerRef, replyBlocks, splitMarkdown, type ReplyBlock } from './slack-markdown.js';
@@ -765,17 +765,27 @@ export function replyBody(text: string, extras: ReplyExtras | null | undefined, 
 }
 
 /**
+ * A message's plain `text` kept visible: one starting with `##` / `--` (a markdown heading) reads as the workspace's
+ * "invisible" prefix, so its echo would never be stored, and an edit or re-render of it would be handled as a
+ * deletion (intake handleEdit: drops the channel's traces). A zero-width space in front of the plain text only; the
+ * blocks render as written.
+ */
+export function keepVisible(text: string): string {
+  return isHiddenMessage(text) ? `\u200b${text}` : text;
+}
+
+/**
  * The plain-text `text` of a reply with extras (notifications, screen readers): the text without marker lines, then
- * one summary line per extra, in whatever of `max` is left.
+ * one summary line per extra, in whatever of `max` is left. Kept visible (keepVisible).
  */
 export function extrasFallback(text: string, extras: ReplyExtras | null | undefined, max = MAX_FALLBACK_TEXT): string {
   const base = withoutMarkers(text).trim();
   const extra = (extras?.items ?? []).map((it) => it.summary).filter(Boolean).join('\n');
-  if (!extra) return base.slice(0, max);
-  if (!base) return extra.slice(0, max);
+  if (!extra) return keepVisible(base.slice(0, max));
+  if (!base) return keepVisible(extra.slice(0, max));
   const room = max - base.length - 1;
-  if (room < 16) return base.slice(0, max);
-  return `${base}\n${extra.slice(0, room)}`;
+  if (room < 16) return keepVisible(base.slice(0, max));
+  return keepVisible(`${base}\n${extra.slice(0, room)}`);
 }
 
 /** Slack file ids to attach to a degraded message (its file images, which can't be shown inline then). */
