@@ -137,7 +137,7 @@ export async function createScheduledTurnTx(
   opts: {
     threadId: string;
     ownerId: string;
-    source: 'reminder' | 'watch' | 'send' | 'huddlefm' | 'button_action' | 'preview' | 'approval';
+    source: 'reminder' | 'watch' | 'send' | 'huddlefm' | 'button_action' | 'preview' | 'approval' | 'connector_call';
     /** reminder / watch id; outcome turns use `sourceRef` (a uuid) instead. */
     sourceId: number | null;
     sourceRef?: string;

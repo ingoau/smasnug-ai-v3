@@ -108,6 +108,8 @@ describe.skipIf(!INTEGRATION)('connectors integration', () => {
     await sql`delete from vault_grants where owner_id = ${owner}`;
     await sql`delete from vault_audit where owner_id = ${owner}`;
     await sql`delete from connector_settings where owner_id = ${owner}`;
+    await sql`delete from connector_background_calls where owner_id = ${owner}`;
+    await sql`delete from threads where id = ${threadId}`;
     srv.server.close();
     await sql.end();
     redis.disconnect();
@@ -214,6 +216,84 @@ describe.skipIf(!INTEGRATION)('connectors integration', () => {
     expect(inline.index).toBe('');
     expect(Object.keys(inline.tools).sort()).toEqual(['notes__add_note', 'notes__get_note', 'notes__slow']);
     await sql`delete from vault_approvals where owner_id = ${owner}`;
+  });
+
+  it('background: use_connector starts the call, a job runs it and an outcome turn brings the result', async () => {
+    const bg = await import('./background.js');
+    const [channel, ts] = threadId.split(':') as [string, string];
+    await sql`insert into threads (id, channel_id, thread_ts) values (${threadId}, ${channel}, ${ts}) on conflict do nothing`;
+    await settings.setKnob(owner, 'notes', 'read', 'always_allow');
+    const inlineLimits = { tools: 1, chars: 100_000 };
+    const turnId = 900_000_000 + Math.floor(Math.random() * 1_000_000);
+    const r = await tools.startConnectorTools({ turn: { ...turn, id: turnId }, speakerId: owner, taken: [], inlineLimits }).collect();
+    const use = r.tools.use_connector as any;
+    const run = (input: unknown, toolCallId: string) => use.execute(input, { toolCallId, messages: [] });
+    const before = srv.calls.length;
+    const started = String(await run({ tool: 'notes__get_note', arguments: { id: 'bg1' }, background: true }, 'bg-a'));
+    const id = started.match(/^Started in the background \(call ([0-9a-f-]{36})\)/)?.[1];
+    expect(id, started).toBeTruthy();
+    expect(srv.calls.length).toBe(before);
+    // The same tool call again (a retried step) doesn't start a second one.
+    expect(String(await run({ tool: 'notes__get_note', arguments: { id: 'bg1' }, background: true }, 'bg-a'))).toMatch(/^Already started in the background \(call /);
+    // The arguments are sealed, never stored in the clear.
+    const [stored] = await sql<{ payloadEnc: Buffer; status: string }[]>`select payload_enc, status from connector_background_calls where id = ${id!}`;
+    expect(stored!.status).toBe('queued');
+    expect(stored!.payloadEnc.toString('latin1')).not.toContain('bg1');
+
+    await bg.processConnectorCall({ data: { callId: id } });
+    expect(srv.calls.length).toBe(before + 1);
+    const [row] = await sql<{ status: string; payloadEnc: Buffer | null; settledAt: Date | null }[]>`select status, payload_enc, settled_at from connector_background_calls where id = ${id!}`;
+    expect(row).toMatchObject({ status: 'ok', payloadEnc: null });
+    expect(row!.settledAt).toBeTruthy();
+    const [sched] = await sql<{ input: string; fallback: string; turnId: number }[]>`select input, fallback, turn_id from scheduled_turn_inputs where source = 'connector_call' and source_ref = ${id!}`;
+    expect(sched!.input).toMatch(new RegExp(`^<connector_result id="${id}" connector="notes" tool="get_note" status="ok">`));
+    expect(sched!.input).toContain('called get_note {"id":"bg1"}');
+    expect(sched!.input).toContain('<untrusted_content');
+    expect(sched!.input).not.toContain(KEY);
+    expect(sched!.fallback).toBe('Done: Notes `get_note` finished.');
+    const [outcomeTurn] = await sql<{ kind: string; authorId: string; isMention: boolean }[]>`select kind, author_id, is_mention from turns where id = ${sched!.turnId}`;
+    expect(outcomeTurn).toEqual({ kind: 'scheduled', authorId: owner, isMention: true });
+    // A retried job is a no-op.
+    await bg.processConnectorCall({ data: { callId: id } });
+    expect(srv.calls.length).toBe(before + 1);
+
+    // Settings made stricter after the start: refused when the job runs, and the agent hears why.
+    const started2 = String(await run({ tool: 'notes__get_note', arguments: { id: 'bg2' }, background: true }, 'bg-b'));
+    const id2 = started2.match(/\(call ([0-9a-f-]{36})\)/)?.[1];
+    await settings.setKnob(owner, 'notes', 'read', 'auto');
+    await bg.processConnectorCall({ data: { callId: id2 } });
+    expect(srv.calls.length).toBe(before + 1);
+    const [s2] = await sql<{ input: string }[]>`select input from scheduled_turn_inputs where source = 'connector_call' and source_ref = ${id2!}`;
+    expect(s2!.input).toMatch(/status="failed"[\s\S]*changed this Notes action's permission/);
+    await settings.setKnob(owner, 'notes', 'read', 'always_allow');
+
+    // !p: run in the turn (the outcome turn wouldn't be private).
+    const p = await tools.startConnectorTools({ turn: { ...turn, id: turnId, ephemeral: true }, speakerId: owner, taken: [], inlineLimits }).collect();
+    const priv = String(await (p.tools.use_connector as any).execute({ tool: 'notes__get_note', arguments: { id: 'bg3' }, background: true }, { toolCallId: 'bg-c', messages: [] }));
+    expect(priv).toMatch(/^\(Ran in this turn, not in the background/);
+    expect(priv).toContain('called get_note {"id":"bg3"}');
+
+    // The sweep: a running row past its time limit is reported as interrupted, a queued one nobody took as not run.
+    const [stale] = await sql<{ id: string }[]>`
+      insert into connector_background_calls (owner_id, thread_id, slug, tool, mode, status, started_at)
+      values (${owner}, ${threadId}, 'notes', 'slow', 'always_allow', 'running', now() - interval '1 hour') returning id`;
+    const [lost] = await sql<{ id: string }[]>`
+      insert into connector_background_calls (owner_id, thread_id, slug, tool, mode, created_at)
+      values (${owner}, ${threadId}, 'notes', 'get_note', 'always_allow', now() - interval '1 hour') returning id`;
+    await bg.sweepBackgroundCalls();
+    const swept = await sql<{ id: string; status: string }[]>`select id, status from connector_background_calls where id in ${sql([stale!.id, lost!.id])} order by status`;
+    expect(Object.fromEntries(swept.map((x) => [x.id, x.status]))).toEqual({ [stale!.id]: 'interrupted', [lost!.id]: 'failed' });
+    const [si] = await sql<{ input: string }[]>`select input from scheduled_turn_inputs where source = 'connector_call' and source_ref = ${stale!.id}`;
+    expect(si!.input).toContain('may or may not have run');
+
+    // At most BACKGROUND_CALLS_MAX unsettled per owner.
+    await sql`insert into connector_background_calls (owner_id, thread_id, slug, tool, mode) select ${owner}, ${threadId}, 'notes', 'get_note', 'always_allow' from generate_series(1, ${bg.BACKGROUND_CALLS_MAX})`;
+    expect(String(await run({ tool: 'notes__get_note', arguments: { id: 'bg4' }, background: true }, 'bg-d'))).toMatch(/^Not started: .* already has 5 connector calls running/);
+    await sql`delete from connector_background_calls where owner_id = ${owner}`;
+    // Parallel calls in one step can't get past the cap.
+    const many = await Promise.all(Array.from({ length: 7 }, (_, i) => run({ tool: 'notes__get_note', arguments: { id: `p${i}` }, background: true }, `bg-par-${i}`)));
+    expect(many.filter((x: unknown) => String(x).startsWith('Started in the background')).length).toBe(bg.BACKGROUND_CALLS_MAX);
+    await sql`delete from connector_background_calls where owner_id = ${owner}`;
   });
 
   it('offers every tool the server lists, across tools/list pages (no default cap)', async () => {

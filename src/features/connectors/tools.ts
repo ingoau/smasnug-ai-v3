@@ -10,7 +10,8 @@
  * Every call is audited (tool, mode, outcome — never the arguments), rate-limited (credential_use), time-limited,
  * aborted on disconnect, and its result is reduced to text, scrubbed of the credential and wrapped as untrusted.
  * More than a few tools (tool-search.ts shouldDefer) are deferred: find_connector_tools / use_connector plus an index
- * in the turn message stand in for them, and use_connector runs the same built tools.
+ * in the turn message stand in for them, and use_connector runs the same built tools; its `background` flag starts a
+ * call that may run now as a background call instead (background.ts), whose result arrives as an outcome turn.
  */
 import { jsonSchema, tool, type Tool } from 'ai';
 import { z } from 'zod';
@@ -43,6 +44,8 @@ import {
 import { cachedTools, cachedToolsFailure, cacheTools, cacheToolsFailure, CONNECTOR_CALL_KIND, getSettings, revocationMark, revocationSignal, type CachedTool } from './settings.js';
 import { callArgs, checkArgs, matchEntries, parseArgs, renderConnectorIndex, searchConnectorTools, SEARCH_RESULTS_MAX, shouldDefer, type InlineLimits, type SearchEntry } from './tool-search.js';
 import { verifyConnectorCall } from './verifier.js';
+// background.ts imports from here too: only functions cross, so the cycle is safe.
+import { startBackgroundCall, type BackgroundMode } from './background.js';
 
 const CALL_TIMEOUT_MS = 30_000;
 const RESULT_MAX_CHARS = 20_000;
@@ -100,7 +103,7 @@ function modeHint(mode: Mode): string {
   return '';
 }
 
-interface CallSpec {
+export interface CallSpec {
   ownerId: string;
   threadId: string;
   def: ConnectorDef;
@@ -115,13 +118,18 @@ interface CallSpec {
 }
 
 /** Server-provided error text for the model: scrubbed of the connection's secrets and marked untrusted. */
-function serverErrorText(def: ConnectorDef, err: unknown, conn: Connection | null): string {
+export function serverErrorText(def: ConnectorDef, err: unknown, conn: Connection | null): string {
   const raw = errMsg(err);
   return untrusted(`${def.name} connector error`, conn ? scrubText(raw, connectionSecrets(conn)) : raw);
 }
 
-/** The call itself: open a client over the pinned fetch, call, render. Throws ConnectorError with a user-facing text. */
-export async function runConnectorCall(spec: CallSpec, mode: Mode, parent?: AbortSignal): Promise<string> {
+/**
+ * The call itself: open a client over the pinned fetch, call, render. Throws ConnectorError with a user-facing text.
+ * `timeoutMs` defaults to CALL_TIMEOUT_MS (a call in the turn); background calls (background.ts) get longer.
+ */
+export async function runConnectorCall(spec: CallSpec, mode: Mode, parent?: AbortSignal, o: { timeoutMs?: number; background?: boolean } = {}): Promise<string> {
+  const timeoutMs = o.timeoutMs ?? CALL_TIMEOUT_MS;
+  const bg = o.background ? { background: true } : {};
   // The revocation mark first: a disconnect after it (even before the connection is read) aborts the call.
   const mark = await revocationMark(spec.ownerId, spec.def.slug);
   const conn = await getConnection(spec.ownerId, spec.def.slug);
@@ -130,13 +138,13 @@ export async function runConnectorCall(spec: CallSpec, mode: Mode, parent?: Abor
     throw new ConnectorError(`${spec.def.name} was reconnected since this was approved, so it didn't run. Ask again if it's still wanted.`);
   }
   const auditBase = { ownerId: spec.ownerId, credentialId: conn.cred.id, credentialName: conn.cred.name, action: 'connector_call', tool: `${spec.def.slug}:${spec.tool}`, threadId: spec.threadId };
-  const rs = revocationSignal(spec.ownerId, spec.def.slug, mark, { parent, timeoutMs: CALL_TIMEOUT_MS });
+  const rs = revocationSignal(spec.ownerId, spec.def.slug, mark, { parent, timeoutMs });
   const started = Date.now();
   try {
-    const oc = await openClient(spec.def, conn, { signal: rs.signal, timeoutMs: CALL_TIMEOUT_MS });
+    const oc = await openClient(spec.def, conn, { signal: rs.signal, timeoutMs });
     let result: Awaited<ReturnType<typeof oc.client.callTool>>;
     try {
-      result = await oc.client.callTool({ name: spec.tool, arguments: spec.args, options: { signal: rs.signal, timeout: CALL_TIMEOUT_MS } });
+      result = await oc.client.callTool({ name: spec.tool, arguments: spec.args, options: { signal: rs.signal, timeout: timeoutMs } });
     } catch (err) {
       if (oc.provider?.needsReauth) throw new ConnectorError(`Your ${spec.def.name} sign-in expired. Reconnect it in my App Home.`);
       throw err;
@@ -145,14 +153,14 @@ export async function runConnectorCall(spec: CallSpec, mode: Mode, parent?: Abor
     }
     const r = renderToolResult(result as any, RESULT_MAX_CHARS);
     const text = scrubText(r.text, connectionSecrets(conn));
-    await audit({ ...auditBase, outcome: r.isError ? 'error' : 'ok', detail: { mode, connector: spec.def.slug, tool: spec.tool, ms: Date.now() - started, ...(r.isError ? { serverError: true } : {}) } });
+    await audit({ ...auditBase, outcome: r.isError ? 'error' : 'ok', detail: { mode, connector: spec.def.slug, tool: spec.tool, ms: Date.now() - started, ...bg, ...(r.isError ? { serverError: true } : {}) } });
     void touchCredential(conn.cred.id).catch(() => {});
     return untrusted(`${spec.def.name} connector: ${spec.tool}`, r.isError ? `The tool reported an error:\n${text}` : text);
   } catch (err) {
     const revoked = rs.revoked();
     const own = revoked ? 'The connection was disconnected while the call was running.' : err instanceof ConnectorError ? err.message : null;
     const raw = own ?? scrubText(errMsg(err), connectionSecrets(conn));
-    await audit({ ...auditBase, outcome: 'error', detail: { mode, connector: spec.def.slug, tool: spec.tool, ms: Date.now() - started, error: raw.slice(0, 200) } });
+    await audit({ ...auditBase, outcome: 'error', detail: { mode, connector: spec.def.slug, tool: spec.tool, ms: Date.now() - started, ...bg, error: raw.slice(0, 200) } });
     // The server's own error text (JSON-RPC errors, HTTP bodies) reaches the model only as untrusted data.
     throw new ConnectorError(own ?? untrusted(`${spec.def.name} connector error`, raw));
   } finally {
@@ -233,10 +241,19 @@ function toolDescription(def: ConnectorDef, ownerId: string, t: CachedTool, cls:
   );
 }
 
-/** Build one model tool for a server tool. */
+/**
+ * Run one connector tool call with every check. `background` (use_connector's flag): a call that may run now is started
+ * as a background call (background.ts) instead; calls that need approval are unaffected (their card reports in a later
+ * turn anyway).
+ */
+type RunConnector = (args: Record<string, unknown>, options: { abortSignal?: AbortSignal; toolCallId?: string } | undefined, background?: boolean) => Promise<string>;
+
+/** Build one model tool for a server tool, and its runner (use_connector calls that directly). */
 function buildTool(o: {
   ownerId: string;
   threadId: string;
+  /** The front turn (background calls are keyed by turn + tool call). */
+  turnId?: number;
   triggerTs?: readonly string[];
   def: ConnectorDef;
   t: CachedTool;
@@ -245,13 +262,9 @@ function buildTool(o: {
   privateTurn: boolean;
   /** Tools (`<slug>:<tool>`) that already fell back to a card this turn (shared by the turn's tools). */
   fallbacks: Set<string>;
-}): Tool {
+}): { tool: Tool; run: RunConnector } {
   const { ownerId, threadId, def, t, cls } = o;
-  return tool({
-    description: toolDescription(def, ownerId, t, cls, o.mode),
-    inputSchema: jsonSchema<Record<string, unknown>>(t.inputSchema as any),
-    execute: async (input, options) => {
-      const args = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+  const run: RunConnector = async (args, options, background = false) => {
       const spec: CallSpec = { ownerId, threadId, def, tool: t.name, cls, args };
       const conn = await getConnection(ownerId, def.slug).catch(() => null);
       if (!isConnected(conn)) return `Not done: ${def.name} isn't connected for <@${ownerId}> anymore.`;
@@ -270,6 +283,13 @@ function buildTool(o: {
       if (mode === 'prompt' && o.privateTurn) return `Not done: this ${def.name} action needs <@${ownerId}>'s approval, which isn't available in a private (!p) answer. They can ask again without !p.`;
       const limitErr = await takeLimit('credential_use', ownerId, threadId);
       if (limitErr) return limitErr;
+      // A call that may run now (always allow, or auto once the check approved it).
+      const runNow = async (m: BackgroundMode): Promise<string> => {
+        if (!background) return runConnectorCall(spec, m, options?.abortSignal);
+        // The outcome turn wouldn't be private: in a !p answer, run it in the turn.
+        if (o.privateTurn) return `(Ran in this turn, not in the background: a background result can't stay private in a !p answer.)\n${await runConnectorCall(spec, m, options?.abortSignal)}`;
+        return startBackgroundCall({ spec, mode: m, generation: connectionGeneration(conn), turnId: o.turnId, toolCallId: options?.toolCallId });
+      };
       try {
         if (mode === 'auto') {
           const v = await verifyConnectorCall({ ownerId, threadId, triggerTs: o.triggerTs, connectorName: def.name, toolName: t.name, toolDescription: t.description ?? '', args });
@@ -288,16 +308,21 @@ function buildTool(o: {
               "Don't retry it as is. If they do want it, they can say so explicitly in this thread, or change the setting in App Home."
             );
           }
-          return await runConnectorCall(spec, mode, options?.abortSignal);
+          return await runNow(mode);
         }
         if (mode === 'prompt') return await promptCall(spec, conn, options?.abortSignal);
-        return await runConnectorCall(spec, mode, options?.abortSignal);
+        return await runNow(mode);
       } catch (err) {
         if (!(err instanceof ConnectorError)) log.warn({ err, slug: def.slug, tool: t.name }, 'connector call failed');
         return `The ${def.name} call failed: ${err instanceof ConnectorError ? err.message : serverErrorText(def, err, conn)}`;
       }
-    },
+  };
+  const built = tool({
+    description: toolDescription(def, ownerId, t, cls, o.mode),
+    inputSchema: jsonSchema<Record<string, unknown>>(t.inputSchema as any),
+    execute: async (input, options) => run(input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {}, options),
   });
+  return { tool: built, run };
 }
 
 /** A connector tool offered this turn: directly (`built` in the tool map) or behind the two deferred tools. */
@@ -308,6 +333,8 @@ interface Offered extends SearchEntry {
   serverText: string;
   schema: Record<string, unknown>;
   built: Tool;
+  /** The same call as `built` (every check), with use_connector's `background` flag. */
+  run: RunConnector;
 }
 
 /** Names of the two tools that stand in for deferred connector tools (private-reply.ts classifies them). */
@@ -388,14 +415,18 @@ function deferredConnectorTools(offered: readonly Offered[], abortSignal?: Abort
   const use = tool({
     description:
       `Run one of the speaker's connector tools (see <connectors>). Look it up with ${FIND_CONNECTOR_TOOLS} first for its full name and ` +
-      'arguments. Its own permission rules apply (it may run, be checked, or wait for the speaker to approve it on a private card).',
+      'arguments. Its own permission rules apply (it may run, be checked, or wait for the speaker to approve it on a private card). ' +
+      '`background: true` starts a call that may run now without waiting for it (for slow actions, up to 5 min instead of 30 s, ' +
+      'or when you have other things to do meanwhile): it returns at once and a later turn in this thread brings the result ' +
+      '(<connector_result>). Leave it out when you need the result in this turn.',
     // Loose, so arguments put next to `tool` instead of inside `arguments` are noticed rather than silently dropped.
     inputSchema: z.looseObject({
       tool: z.string().max(200).describe('The tool\'s full name, `<connector>__<tool>`, e.g. "linear__create_issue".'),
       arguments: z.union([z.record(z.string(), z.unknown()), z.string()]).optional().describe("The tool's arguments (an object), matching its schema."),
+      background: z.boolean().optional().describe('Run it in the background: return at once; its result arrives in a later turn.'),
     }),
     execute: async (input, options) => {
-      const { tool: name, arguments: rawArgs, ...stray } = input;
+      const { tool: name, arguments: rawArgs, background, ...stray } = input;
       // Only the exact full name runs: a short or server name could belong to another connector's tool.
       const e = offered.find((x) => x.name === name);
       if (!e) {
@@ -409,15 +440,13 @@ function deferredConnectorTools(offered: readonly Offered[], abortSignal?: Abort
       if (!args) return `Not run: \`arguments\` must be an object. Check ${e.name}'s schema with ${FIND_CONNECTOR_TOOLS}.`;
       const problems = checkArgs(e.schema, args);
       if (problems.length) return `Not run: the arguments don't match ${e.name}'s schema.\n${untrusted(`${e.connectorName} connector: ${e.name}`, `Problems: ${problems.join('; ')}\n\nArguments (JSON schema): ${JSON.stringify(e.schema)}`)}`;
-      const execute = (e.built as { execute?: (input: unknown, options: unknown) => unknown }).execute;
-      if (!execute) return `Not run: ${e.name} can't be called.`;
-      return execute.call(e.built, callArgs(e.schema, args), options);
+      return e.run(callArgs(e.schema, args), options, background === true);
     },
   });
   return { [FIND_CONNECTOR_TOOLS]: abortGuarded(find, abortSignal), [USE_CONNECTOR]: abortGuarded(use, abortSignal) };
 }
 
-type LoadTurn = Pick<TurnRow, 'kind' | 'authorId' | 'ephemeral' | 'threadId'> & Partial<Pick<TurnRow, 'messageTs'>>;
+type LoadTurn = Pick<TurnRow, 'kind' | 'authorId' | 'ephemeral' | 'threadId'> & Partial<Pick<TurnRow, 'messageTs' | 'id'>>;
 
 export interface ConnectorToolsResult {
   tools: Record<string, Tool>;
@@ -510,10 +539,8 @@ export function startConnectorTools(o: { turn: LoadTurn; speakerId: string; abor
             if (mode === 'prompt' && turn.ephemeral) continue;
             const name = connectorToolName(l.def.slug, t.name, taken);
             const description = toolDescription(l.def, ownerId, t, cls, mode);
-            const built = abortGuarded(
-              buildTool({ ownerId, threadId: turn.threadId, triggerTs: turn.messageTs, def: l.def, t, cls, mode, privateTurn: Boolean(turn.ephemeral), fallbacks }),
-              o.abortSignal,
-            );
+            const b = buildTool({ ownerId, threadId: turn.threadId, turnId: turn.id, triggerTs: turn.messageTs, def: l.def, t, cls, mode, privateTurn: Boolean(turn.ephemeral), fallbacks });
+            const built = abortGuarded(b.tool, o.abortSignal);
             offered.push({
               name,
               serverName: t.name,
@@ -525,6 +552,7 @@ export function startConnectorTools(o: { turn: LoadTurn; speakerId: string; abor
               schema: t.inputSchema,
               chars: description.length + JSON.stringify(t.inputSchema ?? {}).length,
               built,
+              run: b.run,
             });
             n++;
           }

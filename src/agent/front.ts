@@ -55,6 +55,7 @@ import { previewsOfRuns, type PreviewRow } from '../sandbox/preview/store.js';
 import { postUnannouncedPreviews } from '../sandbox/preview/reply-blocks.js';
 import { offersMoveButton } from '../features/code-channels/logic.js';
 import { CONNECTOR_TOOLS_GRACE_MS, connectorsUnavailableNote, startConnectorTools } from '../features/connectors/tools.js';
+import { BACKGROUND_STARTED } from '../features/connectors/background.js';
 import { hiddenToolsFor, loadCodeChannelTurnContext, NO_CODE_CHANNELS, renderChildrenSection, renderHereSection, type CodeChannelTurnContext } from '../features/code-channels/turn-context.js';
 
 export interface TurnIO {
@@ -118,6 +119,8 @@ export const FILTERED_TEXT =
 const ERROR_NOTE = '_Something broke, try again._';
 /** How a tool result starts when it put up an approval card (connectors/tools.ts promptCall, vault/tools.ts). */
 const AWAITING_APPROVAL = 'Awaiting approval:';
+/** Posted instead of FALLBACK_TEXT when the turn only started background connector calls (its result turn follows). */
+const BACKGROUND_STARTED_TEXT = "I've started that in the background and will post the result here when it's done.";
 
 /** Tool names (from any module) whose successful result is visible to users. reply/react record their own. */
 const VISIBLE_TOOLS: Record<string, VisibleAction> = {
@@ -933,6 +936,8 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
    * answers them for now (its outcome turn reports back), so no fallback.
    */
   let approvalAsked = false;
+  /** This turn started a background connector call (connectors/background.ts): its outcome turn reports back. */
+  let backgroundStarted = false;
   /** The latest step ended in a content-filter refusal (every provider tier refused): explain instead of apologising. */
   let lastStepFiltered = false;
   /** This step was refused: with toolChoice 'required' the SDK reports finishReason 'error' and keeps the real one on its ToolChoiceViolationError. */
@@ -1049,6 +1054,7 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
             if (v) state.visible.add(v);
             // A connector / vault call now waiting on the speaker's approval card (requestApproval, outcome mode).
             if (typeof part.output === 'string' && part.output.startsWith(AWAITING_APPROVAL)) approvalAsked = true;
+            if (typeof part.output === 'string' && part.output.startsWith(BACKGROUND_STARTED)) backgroundStarted = true;
             if (v === 'send') replies.notePostedInThread(); // posted below any open activity message
             break;
           }
@@ -1253,12 +1259,13 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
     // (Not when the speaker was shown an approval card: that answers them for now, and its outcome turn reports back.)
     // Text the model wrote but never sent (e.g. its answer, then end_turn) beats the generic apology. Model text:
     // never a group ping.
-    const text = fallbackText ? neutralizeBroadcasts(fallbackText) : lastStepFiltered ? FILTERED_TEXT : FALLBACK_TEXT;
+    // A background connector call it started: say so instead of apologising (its result turn follows).
+    const text = fallbackText ? neutralizeBroadcasts(fallbackText) : lastStepFiltered ? FILTERED_TEXT : backgroundStarted ? BACKGROUND_STARTED_TEXT : FALLBACK_TEXT;
     await noteCodeReply(await postNote(text, `fallback:${turnId}`));
     await appendEvent(turn.threadId, 'reply', 'bot', {
       turnId,
       fallback: true,
-      ...(fallbackText ? { fromText: true } : lastStepFiltered ? { contentFiltered: true } : {}),
+      ...(fallbackText ? { fromText: true } : lastStepFiltered ? { contentFiltered: true } : backgroundStarted ? { backgroundStarted: true } : {}),
       text,
     });
   }

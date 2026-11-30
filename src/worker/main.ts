@@ -30,6 +30,7 @@ const CONCURRENCY: Record<QueueName, number> = {
   [QUEUE.sandbox]: 4,
   [QUEUE.titles]: 5,
   [QUEUE.directory]: 2,
+  [QUEUE.connectorCalls]: 20,
   [QUEUE.maintenance]: 4,
 };
 

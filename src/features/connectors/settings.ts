@@ -125,6 +125,8 @@ export async function revokeConnection(ownerId: string, slug: string): Promise<v
  */
 export async function deleteConnectorData(ownerId: string): Promise<void> {
   const rows = await sql<{ slug: string }[]>`delete from connector_settings where owner_id = ${ownerId} returning slug`;
+  // Background calls (their sealed arguments); a running one aborts with the owner generation bump below.
+  await sql`delete from connector_background_calls where owner_id = ${ownerId}`;
   const custom = await deleteCustomConnectors(ownerId);
   await redis.multi().incr(ownerGenKey(ownerId)).expire(ownerGenKey(ownerId), 7 * 24 * 3600).exec();
   const slugs = new Set([...rows.map((r) => r.slug), ...custom, ...((await loadCatalog().catch(() => null))?.defs.map((d) => d.slug) ?? [])]);
