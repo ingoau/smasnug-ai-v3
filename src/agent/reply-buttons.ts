@@ -10,8 +10,9 @@
  * - `prompt` (default): a press posts the label as the presser's message and starts a turn (reply-choice.ts).
  * - `text`: code posts a fixed text, no turn.
  * - `none`: only the "pressed" note, no turn.
- * - `action`: code runs a bound tool call (button-actions.ts) with arguments fixed when the reply went out, no turn
- *   unless it fails (then an outcome turn tells the agent).
+ * - `action`: code runs bound tool calls (button-actions.ts), in order, with arguments fixed when the reply went out, no
+ *   turn unless one fails (then an outcome turn tells the agent). One call (`action`) or several (`actions`, e.g. an
+ *   "Upload both" running upload_emoji twice).
  * `place` = where the response goes (text: the fixed text; action: `done_text`; prompt: the turn's first reply): `new`
  * (a message of its own), `append` (added below the reply's text in the same message) or `replace` (instead of the
  * reply's text). `who` = who may press: `anyone` or only the `requester` (the person the reply answered). Defaults:
@@ -32,15 +33,21 @@ export const MAX_FIXED_REPLY_CHARS = 500;
 
 /** Who may press a button. */
 export type ButtonWho = 'anyone' | 'requester';
+/** One bound tool call of an action button: `args` is its arguments as a JSON string. */
+export interface ActionCall {
+  tool: string;
+  args: string;
+}
 /**
  * What pressing a button does (stored in reply_buttons.responses; single-word keys, the DB's camelCase transform
- * would rewrite others). `args` is the action's arguments as a JSON string. Null = a plain prompt button.
+ * would rewrite others). An action's `calls` run in order (1-MAX_ACTION_CALLS; older rows stored one call as
+ * `tool` + `args`, still parsed). Null = a plain prompt button.
  */
 export type ButtonResponse =
   | { kind: 'prompt'; place?: ButtonPlace; who?: ButtonWho }
   | { kind: 'none'; who?: ButtonWho }
   | { kind: 'text'; text: string; place?: ButtonPlace; who?: ButtonWho }
-  | { kind: 'action'; tool: string; args: string; done?: string; place?: ButtonPlace; who?: ButtonWho };
+  | { kind: 'action'; calls: ActionCall[]; done?: string; place?: ButtonPlace; who?: ButtonWho };
 /** Where a button's response goes: a new message, appended to the reply's message, or replacing its text. */
 export type ButtonPlace = 'new' | 'append' | 'replace';
 const PLACES = new Set<string>(['new', 'append', 'replace']);
@@ -53,9 +60,22 @@ export interface ButtonOutcome {
    * after running (e.g. "Moved → <link>" for move_to_code_channel). Slack mrkdwn written by code, not the model.
    */
   note?: string;
+  /** A button with several calls: how each went, in order (calls after a failure still run). */
+  steps?: ActionStep[];
 }
-/** Action arguments are cut off (and the action dropped) beyond this many JSON characters. */
+/** How one call of a several-call action button went. */
+export interface ActionStep {
+  tool: string;
+  ok: boolean;
+  text: string;
+}
+/** Action arguments are cut off (and the action dropped) beyond this many JSON characters (per call). */
 export const MAX_ACTION_ARGS_CHARS = 4000;
+/** At most this many calls on one action button. */
+export const MAX_ACTION_CALLS = 5;
+
+/** The tools an action button runs, for display: "upload_emoji" or "upload_emoji, upload_emoji". */
+export const actionTools = (r: Extract<ButtonResponse, { kind: 'action' }>): string => r.calls.map((c) => c.tool).join(', ');
 
 /** Who may press button `index` of a row (stored response; actions default to the requester). */
 export function buttonWho(r: ButtonResponse | null | undefined): ButtonWho {
@@ -132,7 +152,7 @@ const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 const cut = (v: string, n: number) => ([...v].length > n ? [...v].slice(0, n).join('') : v);
 
 /**
- * The reply tool's `buttons` (each a label, or `{ label, type?, text?, action?, done_text?, place?, who? }`) → labels as
+ * The reply tool's `buttons` (each a label, or `{ label, type?, text?, action?, actions?, done_text?, place?, who? }`) → labels as
  * shown (see normalizeButtonLabels) and, per label, what a press does (null = a plain prompt button). Lenient: an
  * unknown type is inferred from the fields given, a `text` button without text is a `none` one, an `action` button
  * without a usable action is a prompt one (`notes` says so). Texts are model text: group pings neutralised.
@@ -159,8 +179,8 @@ const KINDS = new Set(['prompt', 'text', 'none', 'action']);
 function buttonResponse(obj: Record<string, unknown>, label: string, notes: string[]): ButtonResponse | null {
   const type = str(obj.type).toLowerCase();
   const text = str(obj.text) || str(obj.fixed_reply);
-  const rawAction = obj.action && typeof obj.action === 'object' ? (obj.action as Record<string, unknown>) : null;
-  const kind = KINDS.has(type) ? type : rawAction ? 'action' : text ? 'text' : obj.no_turn === true ? 'none' : 'prompt';
+  const rawCalls = actionList(obj);
+  const kind = KINDS.has(type) ? type : rawCalls.length ? 'action' : text ? 'text' : obj.no_turn === true ? 'none' : 'prompt';
   const whoRaw = str(obj.who).toLowerCase();
   const who: ButtonWho | undefined = whoRaw === 'requester' || whoRaw === 'anyone' ? whoRaw : undefined;
   const placeRaw = str(obj.place).toLowerCase();
@@ -169,30 +189,59 @@ function buttonResponse(obj: Record<string, unknown>, label: string, notes: stri
   if (kind === 'none' || (kind === 'text' && !text)) return { kind: 'none', ...(who ? { who } : {}) };
   if (kind === 'text') return { kind: 'text', text: neutralizeBroadcasts(cut(text, MAX_FIXED_REPLY_CHARS)), ...opt };
   if (kind === 'action') {
-    const tool = str(rawAction?.tool);
-    // Models sometimes send nested arguments as a JSON string.
-    let rawArgs: unknown = rawAction?.args;
-    if (typeof rawArgs === 'string') {
-      try {
-        rawArgs = JSON.parse(rawArgs);
-      } catch {
-        rawArgs = null;
+    const calls: ActionCall[] = [];
+    let problem: string | null = rawCalls.length ? null : 'no action.tool';
+    if (rawCalls.length > MAX_ACTION_CALLS) problem = `${rawCalls.length} actions (at most ${MAX_ACTION_CALLS})`;
+    for (const [i, raw] of rawCalls.entries()) {
+      if (problem) break;
+      const which = rawCalls.length > 1 ? `action ${i + 1}` : 'the action';
+      const tool = str(raw.tool);
+      // Models sometimes send nested arguments as a JSON string.
+      let rawArgs: unknown = raw.args;
+      if (typeof rawArgs === 'string') {
+        try {
+          rawArgs = JSON.parse(rawArgs);
+        } catch {
+          rawArgs = null;
+        }
       }
+      const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
+      const json = JSON.stringify(args);
+      if (!tool) problem = rawCalls.length > 1 ? `${which} has no tool` : 'no action.tool';
+      else if (json.length > MAX_ACTION_ARGS_CHARS) problem = `${which}'s args are too long`;
+      else calls.push({ tool, args: json });
     }
-    const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
-    const json = JSON.stringify(args);
-    if (!tool) notes.push(`Button "${label}" has no action.tool, so it starts a turn like a normal button.`);
-    else if (json.length > MAX_ACTION_ARGS_CHARS) notes.push(`Button "${label}": the action's args are too long, so it starts a turn like a normal button.`);
-    else {
+    if (!problem) {
       const done = str(obj.done_text);
-      return { kind: 'action', tool, args: json, ...(done ? { done: neutralizeBroadcasts(cut(done, MAX_FIXED_REPLY_CHARS)) } : {}), ...opt };
+      return { kind: 'action', calls, ...(done ? { done: neutralizeBroadcasts(cut(done, MAX_FIXED_REPLY_CHARS)) } : {}), ...opt };
     }
+    notes.push(`Button "${label}": ${problem}, so it starts a turn like a normal button.`);
     // Falls back to a prompt button that keeps the action's default: only the requester may press it.
     return who === 'anyone' ? null : { kind: 'prompt', who: 'requester' };
   }
   // prompt: stored only when it differs from a plain button.
   const placed = place && place !== 'new' ? place : undefined;
   return placed || who === 'requester' ? { kind: 'prompt', ...(placed ? { place: placed } : {}), ...(who === 'requester' ? { who } : {}) } : null;
+}
+
+/** A JSON string the model sent where an object / array belongs → the parsed value (else the value as is). */
+function unstring(v: unknown): unknown {
+  if (typeof v !== 'string') return v;
+  try {
+    return JSON.parse(v);
+  } catch {
+    return v;
+  }
+}
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+/** A button's bound calls as the model wrote them: `actions` (a list) when given, else `action` (one). */
+function actionList(obj: Record<string, unknown>): Record<string, unknown>[] {
+  const many = unstring(obj.actions);
+  if (Array.isArray(many) && many.length) return many.map(unstring).map((c) => (isObj(c) ? c : {}));
+  if (isObj(many)) return [many];
+  const one = unstring(obj.action);
+  return isObj(one) ? [one] : [];
 }
 
 /** A stored response (reply_buttons.responses entry) → ButtonResponse; anything unrecognised = null (a prompt). */
@@ -205,8 +254,12 @@ export function parseButtonResponse(v: unknown): ButtonResponse | null {
   if (r.kind === 'none') return { kind: 'none', ...(who ? { who } : {}) };
   if (r.kind === 'text' && typeof r.text === 'string' && r.text.trim()) return { kind: 'text', text: r.text, ...opt };
   if (r.kind === 'prompt') return { kind: 'prompt', ...opt };
-  if (r.kind === 'action' && typeof r.tool === 'string' && r.tool && typeof r.args === 'string') {
-    return { kind: 'action', tool: r.tool, args: r.args, ...(typeof r.done === 'string' && r.done ? { done: r.done } : {}), ...opt };
+  if (r.kind === 'action') {
+    const isCall = (c: unknown): c is ActionCall => isObj(c) && typeof c.tool === 'string' && Boolean(c.tool) && typeof c.args === 'string';
+    // Older rows: one call as `tool` + `args`.
+    const calls = Array.isArray(r.calls) ? r.calls : [{ tool: r.tool, args: r.args }];
+    if (!calls.length || !calls.every(isCall)) return null;
+    return { kind: 'action', calls: calls.map((c) => ({ tool: c.tool, args: c.args })), ...(typeof r.done === 'string' && r.done ? { done: r.done } : {}), ...opt };
   }
   return null;
 }
@@ -214,9 +267,12 @@ export function parseButtonResponse(v: unknown): ButtonResponse | null {
 /** A stored outcome → ButtonOutcome (null if absent / malformed). */
 export function parseButtonOutcome(v: unknown): ButtonOutcome | null {
   if (!v || typeof v !== 'object') return null;
-  const o = v as { ok?: unknown; text?: unknown; note?: unknown };
+  const o = v as { ok?: unknown; text?: unknown; note?: unknown; steps?: unknown };
   if (typeof o.ok !== 'boolean') return null;
-  return { ok: o.ok, text: typeof o.text === 'string' ? o.text : '', ...(typeof o.note === 'string' && o.note ? { note: o.note } : {}) };
+  const steps = Array.isArray(o.steps)
+    ? o.steps.filter((x): x is Record<string, unknown> => isObj(x) && typeof x.ok === 'boolean').map((x) => ({ tool: typeof x.tool === 'string' ? x.tool : '', ok: x.ok as boolean, text: typeof x.text === 'string' ? x.text : '' }))
+    : null;
+  return { ok: o.ok, text: typeof o.text === 'string' ? o.text : '', ...(typeof o.note === 'string' && o.note ? { note: o.note } : {}), ...(steps?.length ? { steps } : {}) };
 }
 
 export const buttonsBlockId = (id: number) => `reply_${id}_buttons`;
@@ -247,7 +303,10 @@ export function pressedText(b: Pick<ButtonsState, 'pressedBy' | 'pressedLabel'> 
   if (r?.kind !== 'action') return base;
   if (!b.outcome) return `${base} · working on it…`;
   if (b.outcome.ok && b.outcome.note) return b.outcome.note;
-  return b.outcome.ok ? `${base} · done ✓` : `${base} · didn't work`;
+  if (b.outcome.ok) return `${base} · done ✓`;
+  const steps = b.outcome.steps ?? [];
+  const failed = steps.filter((s) => !s.ok).length;
+  return failed && failed < steps.length ? `${base} · ${failed} of ${steps.length} didn't work` : `${base} · didn't work`;
 }
 
 export function pressedNote(b: ButtonsState): ContextBlock {

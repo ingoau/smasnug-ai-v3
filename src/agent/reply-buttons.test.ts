@@ -33,7 +33,7 @@ vi.mock('./reply-buttons-store.js', () => ({
 }));
 
 const { ReplyManager } = await import('./reply.js');
-const { MAX_BUTTONS, MAX_FIXED_REPLY_CHARS, MAX_LABEL_CHARS, SLACK_BUTTON_TEXT_MAX, REPLY_CHOICE_ACTION, REPLY_QUIET_ACTION, buttonPlace, buttonWho, buttonsActions, buttonsBlock, buttonsOnlyBlock, normalizeButtonLabels, normalizeButtons, parseButtonOutcome, parseButtonResponse, placeText, pressedText } = await import('./reply-buttons.js');
+const { MAX_ACTION_CALLS, MAX_BUTTONS, MAX_FIXED_REPLY_CHARS, MAX_LABEL_CHARS, SLACK_BUTTON_TEXT_MAX, REPLY_CHOICE_ACTION, REPLY_QUIET_ACTION, buttonPlace, buttonWho, buttonsActions, buttonsBlock, buttonsOnlyBlock, normalizeButtonLabels, normalizeButtons, parseButtonOutcome, parseButtonResponse, placeText, pressedText } = await import('./reply-buttons.js');
 const { prepareButtonActions, registerButtonAction, runButtonAction } = await import('./button-actions.js');
 const { renderActionFailure } = await import('./reply-quiet.js');
 const { renderCard } = await import('./card-render.js');
@@ -61,11 +61,16 @@ beforeEach(() => {
   failOn = null;
 });
 
+const seen: { key: string; pressKey?: string; say: string }[] = [];
+type ButtonOutcomeT = import('./reply-buttons.js').ButtonOutcome;
 registerButtonAction({
   name: 'unit_echo',
   args: z.object({ say: z.string() }),
   check: async (_ctx, a) => (a.say === 'no' ? 'not allowed' : null),
-  run: async (_ctx, a) => (a.say === 'boom' ? Promise.reject(new Error('kaput')) : { ok: true, text: `said ${a.say}` }),
+  run: async (ctx, a) => {
+    seen.push({ key: ctx.key, pressKey: ctx.pressKey, say: a.say });
+    return a.say === 'boom' ? Promise.reject(new Error('kaput')) : { ok: true, text: `said ${a.say}` };
+  },
 });
 registerButtonAction({
   name: 'unit_open',
@@ -145,9 +150,16 @@ describe('reply buttons: no-turn buttons', () => {
     // Lenient: a missing or stringified args, nulls and older fields never fail the call.
     expect(() => buttonsSchema.parse([{ label: 'Up', type: 'action', action: { tool: 'upload_emoji' } }, { label: 'A', action: { tool: 't', args: '{"x":1}' }, place: null, who: null }, { label: 'No', fixed_reply: 'ok' }])).not.toThrow();
     expect((buttonsSchema.parse([{ label: 'No', fixed_reply: 'ok' }]) as any)[0].fixed_reply).toBe('ok');
-    expect((normalizeButtons(buttonsSchema.parse([{ label: 'A', action: { tool: 't', args: '{"x":1}' } }]) as any).responses[0] as any).args).toBe('{"x":1}');
+    expect((normalizeButtons(buttonsSchema.parse([{ label: 'A', action: { tool: 't', args: '{"x":1}' } }]) as any).responses[0] as any).calls[0].args).toBe('{"x":1}');
+    expect(() => buttonsSchema.parse([{ label: 'Both', actions: [{ tool: 't', args: { a: 1 } }, { tool: 't' }] }, { label: 'S', actions: '[{"tool":"t"}]' }])).not.toThrow();
+    // Other shapes models send for `actions`: one object, a list of JSON strings.
+    const odd = buttonsSchema.parse([{ label: 'One', actions: { tool: 't', args: {} } }, { label: 'Str', actions: ['{"tool":"u","args":{"a":1}}', { tool: 'v' }] }]);
+    expect(normalizeButtons(odd as any).responses).toEqual([
+      { kind: 'action', calls: [{ tool: 't', args: '{}' }] },
+      { kind: 'action', calls: [{ tool: 'u', args: '{"a":1}' }, { tool: 'v', args: '{}' }] },
+    ]);
     const json = JSON.stringify(z.toJSONSchema(buttonsSchema));
-    for (const word of ['prompt', 'none', 'action', 'append', 'replace', 'requester', 'done_text']) expect(json).toContain(word);
+    for (const word of ['prompt', 'none', 'action', 'actions', 'append', 'replace', 'requester', 'done_text']) expect(json).toContain(word);
   });
 });
 
@@ -165,7 +177,7 @@ describe('reply buttons: types', () => {
     expect(notes).toEqual([]);
     expect(normalizeButtons([{ label: 'Nothing', type: 'text' }]).responses).toEqual([{ kind: 'none' }]);
     const act = normalizeButtons([{ label: 'Up', action: { tool: 'upload_emoji', args: { name: 'x' } }, done_text: 'live <!here>' }]).responses[0] as any;
-    expect(act).toMatchObject({ kind: 'action', tool: 'upload_emoji', args: '{"name":"x"}' });
+    expect(act).toMatchObject({ kind: 'action', calls: [{ tool: 'upload_emoji', args: '{"name":"x"}' }] });
     expect(act.done).not.toContain('<!here>');
     expect(buttonPlace(act)).toBe('append');
     expect(buttonWho(act)).toBe('requester');
@@ -177,22 +189,45 @@ describe('reply buttons: types', () => {
     expect(bad.notes[0]).toContain('"Go"');
   });
 
+  it('an action button with several calls (`actions`): kept in order; one bad call makes it a prompt button', () => {
+    const both = normalizeButtons([
+      { label: 'Upload both', type: 'action', actions: [{ tool: 'upload_emoji', args: { name: 'a' } }, { tool: 'upload_emoji', args: '{"name":"b"}' }], done_text: 'both live' },
+    ]);
+    expect(both.responses).toEqual([{ kind: 'action', calls: [{ tool: 'upload_emoji', args: '{"name":"a"}' }, { tool: 'upload_emoji', args: '{"name":"b"}' }], done: 'both live' }]);
+    expect(both.notes).toEqual([]);
+    // No type: `actions` alone makes it an action button; a JSON-string list is read too; `actions` wins over `action`.
+    expect(normalizeButtons([{ label: 'x', actions: JSON.stringify([{ tool: 't', args: {} }]), action: { tool: 'other' } }]).responses).toEqual([{ kind: 'action', calls: [{ tool: 't', args: '{}' }] }]);
+    const bad = normalizeButtons([{ label: 'Both', actions: [{ tool: 't', args: {} }, { args: {} }] }]);
+    expect(bad.responses).toEqual([{ kind: 'prompt', who: 'requester' }]);
+    expect(bad.notes[0]).toContain('action 2 has no tool');
+    const many = normalizeButtons([{ label: 'All', actions: Array.from({ length: MAX_ACTION_CALLS + 1 }, () => ({ tool: 't' })) }]);
+    expect(many.responses).toEqual([{ kind: 'prompt', who: 'requester' }]);
+    expect(many.notes[0]).toContain(`at most ${MAX_ACTION_CALLS}`);
+  });
+
   it('parses stored responses and outcomes, old and new', () => {
     expect(parseButtonResponse({ kind: 'prompt', place: 'append', who: 'requester' })).toEqual({ kind: 'prompt', place: 'append', who: 'requester' });
-    expect(parseButtonResponse({ kind: 'action', tool: 't', args: '{}', done: 'ok', place: 'bogus' })).toEqual({ kind: 'action', tool: 't', args: '{}', done: 'ok' });
+    // Older rows: one call as tool + args.
+    expect(parseButtonResponse({ kind: 'action', tool: 't', args: '{}', done: 'ok', place: 'bogus' })).toEqual({ kind: 'action', calls: [{ tool: 't', args: '{}' }], done: 'ok' });
     expect(parseButtonResponse({ kind: 'action', tool: 't' })).toBeNull();
+    const calls = [{ tool: 't', args: '{}' }, { tool: 'u', args: '{"a":1}' }];
+    expect(parseButtonResponse({ kind: 'action', calls, who: 'anyone' })).toEqual({ kind: 'action', calls, who: 'anyone' });
+    expect(parseButtonResponse({ kind: 'action', calls: [{ tool: 't', args: '{}' }, { tool: 'u' }] })).toBeNull();
+    expect(parseButtonResponse({ kind: 'action', calls: [] })).toBeNull();
+    const steps = [{ tool: 't', ok: true, text: 'a' }, { tool: 'u', ok: false, text: 'b' }];
+    expect(parseButtonOutcome({ ok: false, text: 'x', steps: [...steps, 'junk'] })).toEqual({ ok: false, text: 'x', steps });
     expect(parseButtonOutcome({ ok: false, text: 'x' })).toEqual({ ok: false, text: 'x' });
     expect(parseButtonOutcome({ text: 'x' })).toBeNull();
     expect(parseButtonOutcome({ ok: true, text: 'x', note: 'Moved → <#C1>' })).toEqual({ ok: true, text: 'x', note: 'Moved → <#C1>' });
   });
 
   it('prompt buttons (also with place / who) start turns; the rest go to reply:quiet', () => {
-    const block = buttonsActions({ id: 4, labels: ['a', 'b', 'c'], responses: [{ kind: 'prompt', place: 'append' }, { kind: 'action', tool: 't', args: '{}' }, null] });
+    const block = buttonsActions({ id: 4, labels: ['a', 'b', 'c'], responses: [{ kind: 'prompt', place: 'append' }, { kind: 'action', calls: [{ tool: 't', args: '{}' }] }, null] });
     expect(block.elements.map((e) => e.action_id)).toEqual([`${REPLY_CHOICE_ACTION}:0`, `${REPLY_QUIET_ACTION}:1`, `${REPLY_CHOICE_ACTION}:2`]);
   });
 
   it('the pressed note says how an action went; placeText appends or replaces', () => {
-    const b = { id: 1, labels: ['Up'], responses: [{ kind: 'action' as const, tool: 't', args: '{}' }], pressedBy: 'U1', pressedLabel: 'Up' };
+    const b = { id: 1, labels: ['Up'], responses: [{ kind: 'action' as const, calls: [{ tool: 't', args: '{}' }] }], pressedBy: 'U1', pressedLabel: 'Up' };
     expect(pressedText(b)).toBe('<@U1> pressed *Up* · working on it…');
     expect(pressedText({ ...b, outcome: { ok: true, text: '' } })).toBe('<@U1> pressed *Up* · done ✓');
     expect(pressedText({ ...b, outcome: { ok: false, text: '' } })).toBe("<@U1> pressed *Up* · didn't work");
@@ -201,7 +236,7 @@ describe('reply buttons: types', () => {
     expect(pressedText({ ...b, outcome: { ok: false, text: '', note: 'Moved → <#C1>' } })).toBe("<@U1> pressed *Up* · didn't work");
     expect(pressedText({ ...b, responses: [null] })).toBe('<@U1> pressed *Up*');
     // Repeated labels: the stored index decides which button's response it was.
-    const dup = { id: 1, labels: ['Up', 'Up'], responses: [null, { kind: 'action' as const, tool: 't', args: '{}' }], pressedBy: 'U1', pressedLabel: 'Up', outcome: { ok: true, text: '' } };
+    const dup = { id: 1, labels: ['Up', 'Up'], responses: [null, { kind: 'action' as const, calls: [{ tool: 't', args: '{}' }] }], pressedBy: 'U1', pressedLabel: 'Up', outcome: { ok: true, text: '' } };
     expect(pressedText({ ...dup, pressedIndex: 1 })).toBe('<@U1> pressed *Up* · done ✓');
     expect(pressedText({ ...dup, pressedIndex: 0 })).toBe('<@U1> pressed *Up*');
     expect(placeText('here it is  ', 'done', 'append')).toBe('here it is\n\ndone');
@@ -212,7 +247,8 @@ describe('reply buttons: types', () => {
 
 describe('reply buttons: actions', () => {
   const ctx = { threadId: 'C1:1.1', channelId: 'C1', speakerId: 'U1' };
-  const action = (tool: string, args: unknown) => ({ kind: 'action' as const, tool, args: JSON.stringify(args) });
+  const action = (tool: string, args: unknown) => ({ kind: 'action' as const, calls: [{ tool, args: JSON.stringify(args) }] });
+  const multi = (...calls: [string, unknown][]) => ({ kind: 'action' as const, calls: calls.map(([tool, args]) => ({ tool, args: JSON.stringify(args) })) });
 
   it('prepare keeps runnable actions and turns the rest into prompt buttons with a note', async () => {
     const { responses, notes } = await prepareButtonActions(
@@ -230,9 +266,25 @@ describe('reply buttons: actions', () => {
 
   it("an action's default presser applies when the button doesn't say who", async () => {
     const ctx = { threadId: 'C1:1.1', channelId: 'C1', speakerId: 'U1' };
-    const r = { kind: 'action' as const, tool: 'unit_open', args: '{}' };
+    const r = { kind: 'action' as const, calls: [{ tool: 'unit_open', args: '{}' }] };
     expect((await prepareButtonActions(['x'], [r], ctx)).responses).toEqual([{ ...r, who: 'anyone' }]);
     expect((await prepareButtonActions(['x'], [{ ...r, who: 'requester' as const }], ctx)).responses).toEqual([{ ...r, who: 'requester' }]);
+    // Several calls: `anyone` only when every call's action says so.
+    const both = multi(['unit_open', {}], ['unit_open', {}]);
+    expect((await prepareButtonActions(['x'], [both], ctx)).responses).toEqual([{ ...both, who: 'anyone' }]);
+    const mixed = multi(['unit_open', {}], ['unit_echo', { say: 'hi' }]);
+    expect((await prepareButtonActions(['x'], [mixed], ctx)).responses).toEqual([mixed]);
+  });
+
+  it('prepare checks every call of a several-call button: one that cannot run makes it a prompt button, naming it', async () => {
+    const ok = multi(['unit_echo', { say: 'a' }], ['unit_echo', { say: 'b' }]);
+    expect(await prepareButtonActions(['Both'], [ok], ctx)).toEqual({ responses: [ok], notes: [] });
+    const { responses, notes } = await prepareButtonActions(['Both'], [multi(['unit_echo', { say: 'a' }], ['unit_echo', { say: 'no' }], ['nope', {}])], ctx);
+    expect(responses).toEqual([{ kind: 'prompt', who: 'requester' }]);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain('action 2 (unit_echo): not allowed');
+    expect(notes[0]).toContain('action 3 (nope)');
+    expect(notes[0]).not.toContain('action 1');
   });
 
   it('run re-checks, runs, and turns throws into failed outcomes', async () => {
@@ -242,11 +294,56 @@ describe('reply buttons: actions', () => {
     expect((await runButtonAction(action('gone', {}), { ...ctx, key: '1' })).ok).toBe(false);
   });
 
+  it('a several-call button runs every call in order with its own key; a failure is reported per call and the rest still run', async () => {
+    seen.length = 0;
+    const all = await runButtonAction(multi(['unit_echo', { say: 'a' }], ['unit_echo', { say: 'b' }]), { ...ctx, key: '7' });
+    expect(seen).toEqual([{ key: '7', pressKey: '7', say: 'a' }, { key: '7:1', pressKey: '7', say: 'b' }]);
+    expect(all).toEqual({
+      ok: true,
+      text: '1. unit_echo: done - said a\n2. unit_echo: done - said b',
+      steps: [{ tool: 'unit_echo', ok: true, text: 'said a' }, { tool: 'unit_echo', ok: true, text: 'said b' }],
+    });
+    const part = await runButtonAction(multi(['unit_echo', { say: 'no' }], ['unit_echo', { say: 'boom' }], ['unit_echo', { say: 'c' }]), { ...ctx, key: '8' });
+    expect(part.ok).toBe(false);
+    expect(part.steps!.map((s) => s.ok)).toEqual([false, false, true]);
+    expect(part.steps![0]!.text).toBe('not allowed');
+    expect(part.steps![1]!.text).toContain('kaput');
+    expect(seen.at(-1)).toEqual({ key: '8:2', pressKey: '8', say: 'c' });
+    const note = { pressedBy: 'U1', pressedLabel: 'All', labels: ['All'], responses: [multi(['t', {}], ['t', {}], ['t', {}])], outcome: part };
+    expect(pressedText(note)).toBe("<@U1> pressed *All* · 2 of 3 didn't work");
+    expect(pressedText({ ...note, outcome: { ...part, steps: part.steps!.map((s) => ({ ...s, ok: false })) } })).toBe("<@U1> pressed *All* · didn't work");
+  });
+
+  it('a resumed several-call press reuses the steps it recorded and runs only the rest', async () => {
+    const saved: (ButtonOutcomeT | null)[] = [{ ok: true, text: 'said a (earlier)' }];
+    const progress = { load: async () => [...saved], save: async (i: number, o: ButtonOutcomeT) => void (saved[i] = o) };
+    seen.length = 0;
+    const out = await runButtonAction(multi(['unit_echo', { say: 'no' }], ['unit_echo', { say: 'b' }]), { ...ctx, key: '9' }, progress);
+    // Step 1 isn't re-checked (its check would now refuse it) nor re-run.
+    expect(seen).toEqual([{ key: '9:1', pressKey: '9', say: 'b' }]);
+    expect(out.ok).toBe(true);
+    expect(out.steps!.map((x) => x.text)).toEqual(['said a (earlier)', 'said b']);
+    expect(saved[1]).toEqual({ ok: true, text: 'said b' });
+    // Progress that can't be read: every step runs.
+    const broken = { load: () => Promise.reject(new Error('down')), save: () => Promise.reject(new Error('down')) };
+    expect((await runButtonAction(multi(['unit_echo', { say: 'a' }], ['unit_echo', { say: 'b' }]), { ...ctx, key: '10' }, broken)).ok).toBe(true);
+  });
+
   it('the failure notice quotes the error as untrusted data', () => {
     const notice = renderActionFailure({ presser: 'U1', label: 'Up "it"', tool: 'upload_emoji', error: 'name taken' });
     expect(notice).toContain('name taken');
     expect(notice).toContain('System notice (not a message from <@U1>)');
     expect(notice).toContain('upload_emoji');
+    const several = renderActionFailure({
+      presser: 'U1',
+      label: 'Upload both',
+      tool: 'upload_emoji, upload_emoji',
+      error: '1. upload_emoji: done\n2. upload_emoji: failed - name taken',
+      steps: [{ tool: 'upload_emoji', ok: true, text: '' }, { tool: 'upload_emoji', ok: false, text: 'name taken' }],
+    });
+    expect(several).toContain('runs 2 calls in order (upload_emoji, upload_emoji) without you, and 1 of them failed');
+    expect(several).toContain("don't redo them");
+    expect(several).toContain('name taken');
   });
 });
 

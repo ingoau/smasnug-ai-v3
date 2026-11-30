@@ -40,4 +40,5 @@ values are replaced. Keep both values secret: together they act as that account 
 `upload_emoji` is also a button action (`docs/design.md`, "Quick-reply buttons"): when the agent shows an emoji for
 review, it puts an "Upload it" action button on that reply. Pressing it uploads the emoji with the arguments fixed in the
 reply, as the presser (only the requester by default), with no model turn, and appends the reply's `done_text` to the
-same message.
+same message. For several emojis, one button can carry several upload calls (`actions`, e.g. "Upload both"):
+they run in order on one press, each with its own idempotency key, and one that fails doesn't stop the rest.

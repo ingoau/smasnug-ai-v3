@@ -147,7 +147,10 @@ describe.skipIf(!INTEGRATION)('reply buttons: no-turn presses', () => {
 
   it('an action button runs its call as the presser, only for the requester, and appends done_text', async () => {
     const { id, ts, row } = await offer([{ label: 'Say it', type: 'action', action: { tool: 'test_echo', args: { say: 'hi' } }, done_text: 'said it ✓' }], 'here it is', 'UQBTR');
-    expect(row.responses).toEqual([{ kind: 'action', tool: 'test_echo', args: '{"say":"hi"}', done: 'said it ✓' }]);
+    expect(row.responses).toEqual([{ kind: 'action', calls: [{ tool: 'test_echo', args: '{"say":"hi"}' }], done: 'said it ✓' }]);
+    // Stored with the older tool + args too (a worker from before `calls` still runs it).
+    const [raw] = await sql<any[]>`select responses from reply_buttons where id = ${id}`;
+    expect(raw.responses[0]).toMatchObject({ tool: 'test_echo', args: '{"say":"hi"}', calls: [{ tool: 'test_echo' }] });
     expect(row.requesterId).toBe('UQBTR');
 
     // Someone else: refused privately, nothing claimed.
@@ -180,6 +183,36 @@ describe.skipIf(!INTEGRATION)('reply buttons: no-turn presses', () => {
     expect(inp.input).toContain('test_echo');
     const turns = await sql<any[]>`select author_id, kind from turns where thread_id = ${threadId} order by id`;
     expect(turns.at(-1)).toMatchObject({ authorId: 'UQBTF', kind: 'scheduled' });
+  });
+
+  it('a several-call action button runs every call in order on one press, each with its own key', async () => {
+    const { id, ts, row } = await offer(
+      [{ label: 'Say both', type: 'action', actions: [{ tool: 'test_echo', args: { say: 'one' } }, { tool: 'test_echo', args: { say: 'two' } }], done_text: 'said both ✓' }],
+      'two of them',
+      'UQBTM',
+    );
+    expect((row.responses![0] as any).calls).toHaveLength(2);
+    await press({ user: 'UQBTM', id, actionId: 'reply:quiet:0', ts, actionTs: '1700000650.000001' });
+    expect(ran.slice(-2)).toEqual([
+      { speaker: 'UQBTM', key: String(id), say: 'one' },
+      { speaker: 'UQBTM', key: `${id}:1`, say: 'two' },
+    ]);
+    const saved = (await store.loadReplyButtons(id))!;
+    expect(saved.outcome).toMatchObject({ ok: true, steps: [{ tool: 'test_echo', ok: true, text: 'said one' }, { tool: 'test_echo', ok: true, text: 'said two' }] });
+    expect(saved.replyText).toBe('two of them\n\nsaid both ✓');
+    const [raw] = await sql<any[]>`select responses from reply_buttons where id = ${id}`;
+    expect(raw.responses[0].tool).toBeUndefined();
+  });
+
+  it('a several-call button with a failing call still runs the rest and the outcome turn says which failed', async () => {
+    const { id, ts } = await offer([{ label: 'Try both', actions: [{ tool: 'test_echo', args: { say: 'fail' } }, { tool: 'test_echo', args: { say: 'after' } }] }], 'try these', 'UQBTN');
+    await press({ user: 'UQBTN', id, actionId: 'reply:quiet:0', ts, actionTs: '1700000660.000001' });
+    expect(ran.at(-1)).toMatchObject({ say: 'after', key: `${id}:1` });
+    const saved = (await store.loadReplyButtons(id))!;
+    expect(saved.outcome).toMatchObject({ ok: false, steps: [{ ok: false, text: 'it broke' }, { ok: true, text: 'said after' }] });
+    const [inp] = await sql<any[]>`select input from scheduled_turn_inputs where source = 'button_action' and source_ref = ${`buttons:${id}`}`;
+    expect(inp.input).toContain('1 of them failed');
+    expect(inp.input).toContain('it broke');
   });
 
   it('a prompt button with place append makes the turn\'s first reply go into that message', async () => {

@@ -44,7 +44,10 @@ export const toButtonsState = (r: ReplyButtonsRow): ButtonsState => ({ id: r.id,
 /** Create (or, for a retried turn, reuse) the row for one reply's buttons. Its id goes into the button values. */
 export async function createReplyButtons(o: { threadId: string; channelId: string; turnId: number; key: string; labels: string[]; responses?: (ButtonResponse | null)[]; requesterId?: string | null }): Promise<ReplyButtonsRow> {
   // Only rows with a non-plain button store responses (single-word keys: the camelCase transform leaves them alone).
-  const responses = o.responses?.some(Boolean) ? sql.json(o.responses as never) : null;
+  // A one-call action also keeps the older `tool` + `args` form, so a worker from before `calls` (a rolling deploy or a
+  // rollback) still runs it.
+  const stored = o.responses?.map((r) => (r?.kind === 'action' && r.calls.length === 1 ? { ...r, ...r.calls[0]! } : r));
+  const responses = stored?.some(Boolean) ? sql.json(stored as never) : null;
   const [row] = await sql`
     insert into reply_buttons (thread_id, channel_id, turn_id, idempotency_key, labels, responses, requester_id)
     values (${o.threadId}, ${o.channelId}, ${o.turnId}, ${o.key}, ${sql.json(o.labels)}, ${responses}, ${o.requesterId ?? null})

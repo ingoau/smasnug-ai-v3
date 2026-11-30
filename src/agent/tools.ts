@@ -9,7 +9,7 @@ import { limits } from '../config.js';
 import { sql } from '../db/index.js';
 import { registerTool } from '../core/tools.js';
 import { cancelSubagent, isPublicSubagent, messageSubagent, spawnSubagent, subagentVisibleTo, ToolError } from './subagents.js';
-import { MAX_BUTTONS, MAX_LABEL_CHARS } from './reply-buttons.js';
+import { MAX_ACTION_CALLS, MAX_BUTTONS, MAX_LABEL_CHARS } from './reply-buttons.js';
 import { chartsSchema } from './charts.js';
 import { privateViewer, turnState } from './turn-state.js';
 import { continueTurnSchema } from './turn-end.js';
@@ -46,6 +46,9 @@ export const replyFilesSchema = z
  * retry would show the reply twice. Labels are shown as written; code only applies Slack's hard limits and the
  * documented MAX_BUTTONS (normalizeButtonLabels).
  */
+// Loose on purpose (see `action` below): anything else is sorted out by normalizeButtons.
+const actionCallSchema = z.object({ tool: z.string().nullish(), args: z.unknown().optional().describe('The tool\'s arguments, as an object.') }).passthrough();
+
 export const buttonsSchema = z
   .array(
     z.union([
@@ -61,14 +64,18 @@ export const buttonsSchema = z
         text: z.string().nullish().describe('type "text": the short static answer posted on press, e.g. "no worries 👍".'),
         // Loose on purpose: code checks it (normalizeButtons / prepareButtonActions); a schema error would fail a reply
         // whose text already streamed.
-        action: z
-          .object({ tool: z.string().nullish(), args: z.unknown().optional().describe('The tool\'s arguments, as an object.') })
-          .passthrough()
+        action: actionCallSchema
           .nullish()
           .describe(
             `type "action": the tool call to run on press, with its exact arguments (checked now; one that can't run makes it a prompt button and the result says why). Only tools whose description offers a button action can run (${MAX_BUTTONS} buttons max still applies).`,
           ),
-        done_text: z.string().nullish().describe('type "action": short text shown when it worked, e.g. "uploaded, :cat_wave: is live". Without it the button note just says done.'),
+        actions: z
+          .union([z.array(z.union([actionCallSchema, z.string()])), actionCallSchema, z.string()])
+          .nullish()
+          .describe(
+            `type "action", instead of \`action\`: several fixed tool calls one press runs in order (at most ${MAX_ACTION_CALLS}), e.g. "Upload both" → [{ "tool": "upload_emoji", "args": { "name": "a", … } }, { "tool": "upload_emoji", "args": { "name": "b", … } }]. Each is checked now (if any can't run, the button becomes a prompt one); on press a failed call doesn't stop the rest, and you hear which failed.`,
+          ),
+        done_text: z.string().nullish().describe('type "action": short text shown when it worked (all of its calls), e.g. "uploaded, :cat_wave: is live". Without it the button note just says done.'),
         place: z
           .string()
           .nullish()
@@ -81,7 +88,7 @@ export const buttonsSchema = z
   )
   .optional()
   .describe(
-    `Optional quick-reply buttons under the message (or where a line [[buttons]] is in the text). Use them whenever the message asks a question with a few clear answers (options like "price, size or wireless?", a "which one?", a yes/no). And when there's a logical next step the user would likely want (dig deeper, draft or write it, run it, set a reminder, send it), end with one short offer plus buttons, e.g. "want me to draft it?" → ["Yes, draft it", { "label": "No thanks", "type": "text", "text": "no worries 👍" }]. When you couldn't find what was asked, say so and offer to dig deeper: ["Dig deeper", { "label": "No thanks", "type": "text", "text": "all good 👍" }]. At most one offer per message, only when genuinely useful: never on bare greetings or thanks, or while the user is mid-task giving you instructions. 1-${MAX_BUTTONS} short plain-text labels (≤ ${MAX_LABEL_CHARS} chars); a plain label is a prompt button: exactly what the user would type back, and a press posts it as their message and starts your turn. Decline / dismiss buttons that need nothing from you ("No thanks", "Never mind", "All good") are always type "text" with a short static answer, never plain labels. When the next step is a single fixed tool call (e.g. upload the emoji you just showed), use an "action" button instead of a prompt one. Omit for open questions and when there's no clear next step.`,
+    `Optional quick-reply buttons under the message (or where a line [[buttons]] is in the text). Use them whenever the message asks a question with a few clear answers (options like "price, size or wireless?", a "which one?", a yes/no). And when there's a logical next step the user would likely want (dig deeper, draft or write it, run it, set a reminder, send it), end with one short offer plus buttons, e.g. "want me to draft it?" → ["Yes, draft it", { "label": "No thanks", "type": "text", "text": "no worries 👍" }]. When you couldn't find what was asked, say so and offer to dig deeper: ["Dig deeper", { "label": "No thanks", "type": "text", "text": "all good 👍" }]. At most one offer per message, only when genuinely useful: never on bare greetings or thanks, or while the user is mid-task giving you instructions. 1-${MAX_BUTTONS} short plain-text labels (≤ ${MAX_LABEL_CHARS} chars); a plain label is a prompt button: exactly what the user would type back, and a press posts it as their message and starts your turn. Decline / dismiss buttons that need nothing from you ("No thanks", "Never mind", "All good") are always type "text" with a short static answer, never plain labels. When the next step is a fixed tool call (e.g. upload the emoji you just showed), use an "action" button instead of a prompt one; when it is several fixed calls (e.g. "Upload both"), one action button with \`actions\`. Omit for open questions and when there's no clear next step.`,
   );
 
 registerTool({

@@ -6,7 +6,7 @@
  *   [1727950100.000200] [bot] Smasnug (you): …
  * Tell the model in the system prompt that the bracketed number is the message ts (for react / read_thread).
  */
-import { parseButtonOutcome, parseButtonResponse } from '../agent/reply-buttons.js';
+import { actionTools, parseButtonOutcome, parseButtonResponse } from '../agent/reply-buttons.js';
 import { limits, env } from '../config.js';
 import { sql } from '../db/index.js';
 import { getBotIdentity } from '../core/slack.js';
@@ -165,7 +165,12 @@ export async function withButtons(threadId: string, msgs: RenderMsg[]): Promise<
   const presses = new Set(rows.map((r) => r.pressedMessageTs).filter(Boolean));
   return msgs.map((m) => {
     const b = offered.get(m.ts);
-    const actions = Array.isArray(b?.responses) ? b.responses.map((r) => (parseButtonResponse(r)?.kind === 'action' ? (r as { tool: string }).tool : null)) : undefined;
+    const actions = Array.isArray(b?.responses)
+      ? b.responses.map((raw) => {
+          const r = parseButtonResponse(raw);
+          return r?.kind === 'action' ? actionTools(r) : null;
+        })
+      : undefined;
     const outcome = b ? parseButtonOutcome(b.outcome) : null;
     const out = b
       ? { ...m, buttons: { labels: Array.isArray(b.labels) ? b.labels : [], pressedBy: b.pressedBy, pressedLabel: b.pressedLabel, ...(actions?.some(Boolean) ? { actions } : {}), ...(outcome ? { outcome } : {}), ...(b.expiredAt && !b.pressedBy ? { retired: true } : {}) } }
