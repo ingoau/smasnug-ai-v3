@@ -94,8 +94,10 @@ Connectors are front-only and use `conn:<slug>:<tool>` (removed on disconnect / 
 - Never logged, never in thread events; the audit log (`vault_audit`) records what, where and when only. Secret
   tool inputs (`save_credential`'s value, password, totp) are redacted (`src/agent/tool-redact.ts`) wherever a tool
   call is stored or shown again: the `turn_tools` event (the next turn's `<previous_turn_tools>`), traces (front and
-  subagent runs, so eval exports too) and a subagent's stored history. The sandbox-side tools take file paths, never
-  secrets, in their arguments.
+  subagent runs, so eval exports too), a subagent's stored history and the tool-call reference (`tool_calls`,
+  `get_tool_result`, `src/agent/tool-calls.ts`; there the secret values are also scrubbed from the call's output,
+  and a failed call of such a tool keeps no output). The sandbox-side tools take file paths, never secrets, in their
+  arguments.
 
 ## Retention and privacy
 

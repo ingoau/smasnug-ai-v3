@@ -50,6 +50,7 @@ import { clipTokens, oneLine } from './util.js';
 import { redactToolInput } from './tool-redact.js';
 import { approvalOwner } from '../features/vault/identity.js';
 import { saveTrace, TraceRecorder } from './trace.js';
+import { newToolCallId, saveToolCalls } from './tool-calls.js';
 import { previewsConfigured, sandboxConfigured } from '../sandbox/settings.js';
 import { previewsOfRuns, type PreviewRow } from '../sandbox/preview/store.js';
 import { postUnannouncedPreviews } from '../sandbox/preview/reply-blocks.js';
@@ -351,11 +352,17 @@ const UNREPORTED_TOOLS = new Set(['reply', 'react', 'unreact', 'end_turn', 'sear
 const MAX_REPORTED_CALLS = 12;
 const REPORTED_ARGS_CHARS = 200;
 
-/** One line per tool call of a turn, args as compact JSON (clipped). Stored as the `turn_tools` event. */
-export function summarizeToolCalls(calls: { tool: string; args: unknown }[]): { tool: string; args: string }[] {
-  return calls
-    .filter((c) => !UNREPORTED_TOOLS.has(c.tool))
-    .slice(0, MAX_REPORTED_CALLS)
+/** The calls of a turn worth reporting to the next one (and storing for get_tool_result, tool-calls.ts). */
+export function reportedToolCalls<T extends { tool: string }>(calls: T[]): T[] {
+  return calls.filter((c) => !UNREPORTED_TOOLS.has(c.tool)).slice(0, MAX_REPORTED_CALLS);
+}
+
+/**
+ * One line per tool call of a turn, args as compact JSON (clipped), with the call's stored id (get_tool_result) when
+ * it has one. Stored as the `turn_tools` event.
+ */
+export function summarizeToolCalls(calls: { tool: string; args: unknown; id?: string }[]): { tool: string; args: string; id?: string }[] {
+  return reportedToolCalls(calls)
     .map((c) => {
       let args = '';
       try {
@@ -364,14 +371,15 @@ export function summarizeToolCalls(calls: { tool: string; args: unknown }[]): { 
       } catch {
         args = '{}';
       }
-      return { tool: c.tool, args: args.length > REPORTED_ARGS_CHARS ? `${args.slice(0, REPORTED_ARGS_CHARS - 1)}…` : args };
+      const clipped = args.length > REPORTED_ARGS_CHARS ? `${args.slice(0, REPORTED_ARGS_CHARS - 1)}…` : args;
+      return c.id ? { tool: c.tool, args: clipped, id: c.id } : { tool: c.tool, args: clipped };
     });
 }
 
 /**
- * The previous turn's tool calls (tool + args, one line each), when the previous turn in this thread finished
+ * The previous turn's tool calls (tool, id, args, one line each), when the previous turn in this thread finished
  * recently and used tools: a follow-up like "yes, make it" then knows what was looked up or started. Only the calls,
- * never their results (Slack content isn't repeated).
+ * never their results (Slack content isn't repeated); get_tool_result(id) reads one's full input and output again.
  */
 export async function renderPreviousTurnTools(threadId: string, turnId: number, now = new Date(), viewer: string | null = null): Promise<string> {
   // Private (`!p`) turns are skipped, except the viewer's own in their next private turn.
@@ -380,11 +388,11 @@ export async function renderPreviousTurnTools(threadId: string, turnId: number, 
       and (not ephemeral or author_id = ${viewer})
     order by id desc limit 1`;
   if (!prev?.finishedAt || now.getTime() - new Date(prev.finishedAt).getTime() > limits.previousTurnToolsMaxAgeMs) return '';
-  const [ev] = await sql<{ payload: { calls?: { tool: string; args: string }[] } }[]>`
+  const [ev] = await sql<{ payload: { calls?: { tool: string; args: string; id?: string }[] } }[]>`
     select payload from thread_events where thread_id = ${threadId} and type = 'turn_tools' and payload->>'turnId' = ${String(prev.id)}
     order by id desc limit 1`;
   const calls = ev?.payload?.calls ?? [];
-  return calls.map((c) => `- ${c.tool} ${oneLine(String(c.args ?? ''), REPORTED_ARGS_CHARS)}`).join('\n');
+  return calls.map((c) => `- ${c.tool}${c.id ? ` [${c.id}]` : ''} ${oneLine(String(c.args ?? ''), REPORTED_ARGS_CHARS)}`).join('\n');
 }
 
 function section(tag: string, body: string, attrs = ''): string {
@@ -480,7 +488,7 @@ async function buildTurnMessage(
       section(
         'previous_turn_tools',
         prevTools,
-        ' note="Tools you called in your previous turn in this thread (calls only; their results are not shown again: call a tool again if you need its result)."',
+        ' note="Tools you called in your previous turn in this thread, with each call\'s [tc_…] id (calls only; results are not shown again: get_tool_result(id) returns a call\'s full input and output when that turn was for the current speaker, else call the tool again)."',
       ),
     );
   }
@@ -912,7 +920,9 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
   /** How far the lookup guard has gone in this turn (lookup-guard.ts). */
   let guardStage: LookupGuard = 'none';
   /** Every tool call of this turn, for the next turn's <previous_turn_tools>. */
-  const turnCalls: { tool: string; args: unknown }[] = [];
+  const turnCalls: { tool: string; args: unknown; callId: string }[] = [];
+  /** Each call's result (or error) by toolCallId, stored for get_tool_result (tool-calls.ts). */
+  const callResults = new Map<string, { output: unknown; isError: boolean }>();
   /** The whole turn, step by step, for evals (trace.ts). */
   const trace = new TraceRecorder();
   /** The next model call's messages: the turn message, plus the earlier call's steps and the note after a nudge. */
@@ -1044,12 +1054,13 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
             stepTools.push(part.toolName);
             stepCalls.push({ toolCallId: part.toolCallId, toolName: part.toolName, input: part.input });
             if (part.toolName === 'end_turn' && (part.input as { no_reply_requested?: unknown } | undefined)?.no_reply_requested === true) silenceRequested = true;
-            turnCalls.push({ tool: part.toolName, args: part.input });
+            turnCalls.push({ tool: part.toolName, args: part.input, callId: part.toolCallId });
             break;
           case 'tool-result': {
             replies.activityDone(part.toolCallId); // its activity card is finished (never left in progress)
             turnCard.done(part.toolCallId);
             stepResults.push({ toolCallId: part.toolCallId, toolName: part.toolName, output: part.output });
+            callResults.set(part.toolCallId, { output: part.output, isError: false });
             const v = VISIBLE_TOOLS[part.toolName];
             if (v) state.visible.add(v);
             // A connector / vault call now waiting on the speaker's approval card (requestApproval, outcome mode).
@@ -1061,6 +1072,7 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
           case 'tool-error':
             replies.activityDone(part.toolCallId, false); // a real failure: its card shows as failed
             turnCard.done(part.toolCallId, false);
+            callResults.set(part.toolCallId, { output: String((part as any).error?.message ?? (part as any).error), isError: true });
             log.warn({ tool: part.toolName, error: String((part as any).error) }, 'front tool error');
             break;
           case 'finish-step': {
@@ -1137,7 +1149,18 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
     if (!(err instanceof TurnStopped) && !stopAbort.signal.aborted) failed = err;
   } finally {
     if (stopPoll) clearInterval(stopPoll);
-    const reported = summarizeToolCalls(turnCalls);
+    // Each reported call is stored with its input and output under a stable id (get_tool_result, tool-calls.ts).
+    // get_tool_result's own calls aren't stored again (a copy of a copy that would only extend its retention).
+    const toStore = reportedToolCalls(turnCalls).map((c) => ({ ...c, id: c.tool === 'get_tool_result' ? '' : newToolCallId() }));
+    const stored = await saveToolCalls({
+      threadId: turn.threadId,
+      turnId,
+      authorId: turn.authorId,
+      ephemeral: Boolean(turn.ephemeral),
+      startedAt,
+      calls: toStore.filter((c) => c.id).map((c) => ({ id: c.id, tool: c.tool, input: c.args, ...callResults.get(c.callId) })),
+    });
+    const reported = summarizeToolCalls(toStore.map((c) => ({ tool: c.tool, args: c.args, id: stored.has(c.id) ? c.id : undefined })));
     if (reported.length) await appendEvent(turn.threadId, 'turn_tools', 'bot', { turnId, calls: reported }).catch((err) => log.warn({ err }, 'turn_tools event failed'));
     void saveTrace({
       threadId: turn.threadId,

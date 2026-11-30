@@ -26,6 +26,7 @@ const LABELS: Record<string, string> = {
   message_subagent: 'Updating the task…',
   cancel_subagent: 'Stopping the task…',
   read_subagent_result: 'Checking the results…',
+  get_tool_result: 'Checking an earlier result…',
   remember: 'Saving a note…',
   forget: 'Forgetting a note…',
   search_memory: 'Checking my notes…',
