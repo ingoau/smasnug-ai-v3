@@ -825,7 +825,9 @@ describe('runFrontTurn: conversation state', () => {
       vi.unstubAllGlobals();
     }
     const ev = h.events.find((e) => e.type === 'turn_tools')!;
-    expect(ev.payload).toEqual({ turnId: 100, calls: [{ tool: 'web_search', args: '{"query":"nd studio"}' }] });
+    // Each reported call carries the id it was stored under (get_tool_result, tool-calls.ts).
+    expect(ev.payload).toEqual({ turnId: 100, calls: [{ tool: 'web_search', args: '{"query":"nd studio"}', id: expect.stringMatching(/^tc_[a-z0-9]{10}$/) }] });
+    const callId = (ev.payload as any).calls[0].id as string;
 
     h.sqlHook = (q) => {
       if (q.includes('from turns where thread_id') && q.includes("status in ('done', 'error')")) return [{ id: 100, finishedAt: new Date() }];
@@ -835,7 +837,17 @@ describe('runFrontTurn: conversation state', () => {
     h.model = mockModel([textStep('')]);
     await runFrontTurn(turn({ id: 101 }), io().io);
     expect(turnText()).toContain('<previous_turn_tools');
-    expect(turnText()).toContain('- web_search {"query":"nd studio"}');
+    expect(turnText()).toContain(`- web_search [${callId}] {"query":"nd studio"}`);
+    expect(turnText()).toContain('get_tool_result(id)');
+    // An older event without ids still renders.
+    h.sqlHook = (q) => {
+      if (q.includes('from turns where thread_id') && q.includes("status in ('done', 'error')")) return [{ id: 100, finishedAt: new Date() }];
+      if (q.includes("type = 'turn_tools'")) return [{ payload: { turnId: 100, calls: [{ tool: 'web_search', args: '{"query":"old"}' }] } }];
+      return undefined;
+    };
+    h.model = mockModel([textStep('')]);
+    await runFrontTurn(turn({ id: 101 }), io().io);
+    expect(turnText()).toContain('- web_search {"query":"old"}');
 
     // Too old, or not a user turn: nothing.
     h.sqlHook = (q) => (q.includes('from turns where thread_id') && q.includes("status in ('done', 'error')") ? [{ id: 100, finishedAt: new Date(Date.now() - 3600_000) }] : undefined);

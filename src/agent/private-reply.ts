@@ -63,6 +63,8 @@ export const PRIVATE_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   'message_subagent',
   'cancel_subagent',
   'read_subagent_result',
+  // Read-only; a private turn's calls resolve only in that author's private turns (tool-calls.ts).
+  'get_tool_result',
   'load_skill',
   // Deferred MCP connector tools (features/connectors/tools.ts): prompt-mode tools are left out of private turns and
   // refused there, as when the tools are listed directly.
