@@ -206,9 +206,12 @@ result or an approval card:
   A call that needs approval gets its card as before, since the card's outcome turn already reports back later. The
   tool then inserts a `connector_background_calls` row (migration 361). The arguments, the connection generation and
   the connector's URL / auth type are sealed with the owner's vault key and nulled once settled. It enqueues a
-  `connector-calls` job (`{ callId }`) and returns `Started in the background (call <id>) …` at once. The row is keyed by
-  (turn, tool call id), so a retried step doesn't start a second call. Each owner may have at most
-  `BACKGROUND_CALLS_MAX` (5) unsettled calls.
+  `connector-calls` job (`{ callId }`) and returns `Started in the background (call <id>) …` at once. The row is unique
+  per (turn, tool call id), so the same tool call never starts twice. (A re-asked step gets new tool call ids from the
+  model, so this doesn't dedupe a re-run turn.) Each owner may have at most `BACKGROUND_CALLS_MAX` (5) unsettled calls.
+  The cap check and the insert run under a per-owner advisory lock, so parallel calls in one step can't exceed it.
+- **The turn** is told to say briefly that the call is running. If it ends with nothing visible, front.ts posts "I've
+  started that in the background…" instead of the generic apology.
 - **The job** claims the row (`queued → running`). Then it checks again: no outcome turn may run (thread gone, paused,
   suspended…) → skipped, nothing runs; connector switched off or changed; the mode is now `always_block` or stricter than
   when the call started (always allow → auto → ask) → refused, nothing runs. Then it calls with a 5-minute limit
@@ -217,11 +220,14 @@ result or an approval card:
 - **The result** reaches the agent as an outcome turn (source `connector_call`, `src/features/outcome-turn.ts`) in the
   same thread, with the owner as speaker (status shown, reply expected). Its input is
   `<connector_result id connector tool status="ok|error|failed|interrupted">` with the scrubbed, untrusted result. The
+  server's tool name in the attributes and the text is reduced to safe characters. The
   final status and the turn insert commit together, so each call reports exactly once. If the turn shows nothing, the
   code posts its fallback ("Done: Notes `get_note` finished." / "… failed." / "… didn't run.").
 - **Sweep** (`connectors:background-sweep`, every minute): a `running` row past its limit plus 2 minutes (the worker
   died) is reported as interrupted ("may or may not have run"). A `queued` row nobody took within 10 minutes is
-  reported as not run. Settled rows are deleted after 7 days. Privacy withdrawal deletes the owner's rows.
+  reported as not run. Settled rows are deleted after 7 days. Privacy withdrawal deletes the owner's rows. An error in
+  the job before the call is reported as "nothing ran" right away. Settling the result is retried a few times before
+  it's left to the sweep.
 - **Private (`!p`) turns** run the call in the turn instead, with a note, because the outcome turn wouldn't be private.
   `!stop` doesn't cancel a background call (like background subagents).
 - **Limits:** only `use_connector` takes the flag, so it applies when connector tools are deferred (tool search).

@@ -290,6 +290,10 @@ describe.skipIf(!INTEGRATION)('connectors integration', () => {
     await sql`insert into connector_background_calls (owner_id, thread_id, slug, tool, mode) select ${owner}, ${threadId}, 'notes', 'get_note', 'always_allow' from generate_series(1, ${bg.BACKGROUND_CALLS_MAX})`;
     expect(String(await run({ tool: 'notes__get_note', arguments: { id: 'bg4' }, background: true }, 'bg-d'))).toMatch(/^Not started: .* already has 5 connector calls running/);
     await sql`delete from connector_background_calls where owner_id = ${owner}`;
+    // Parallel calls in one step can't get past the cap.
+    const many = await Promise.all(Array.from({ length: 7 }, (_, i) => run({ tool: 'notes__get_note', arguments: { id: `p${i}` }, background: true }, `bg-par-${i}`)));
+    expect(many.filter((x: unknown) => String(x).startsWith('Started in the background')).length).toBe(bg.BACKGROUND_CALLS_MAX);
+    await sql`delete from connector_background_calls where owner_id = ${owner}`;
   });
 
   it('offers every tool the server lists, across tools/list pages (no default cap)', async () => {
