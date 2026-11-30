@@ -35,10 +35,11 @@ type Tx = TransactionSql<{}>;
 /** `button_action`: an action button's bound call failed (src/agent/reply-quiet.ts). */
 /** `preview`: a live preview deployed (or failed) after the subagent's run ended (src/sandbox/preview/flow.ts). */
 /** `approval`: an action its owner approved (or denied) on a vault card (src/features/vault/approvals.ts). */
-export type OutcomeSource = 'send' | 'huddlefm' | 'button_action' | 'preview' | 'approval';
+/** `connector_call`: a connector call the agent started in the background finished (src/features/connectors/background.ts). */
+export type OutcomeSource = 'send' | 'huddlefm' | 'button_action' | 'preview' | 'approval' | 'connector_call';
 
 /** Sources whose turns carry a code-written fallback (front.ts posts it when the turn shows nothing). */
-export const OUTCOME_SOURCES: readonly string[] = ['send', 'huddlefm', 'button_action', 'preview', 'approval'];
+export const OUTCOME_SOURCES: readonly string[] = ['send', 'huddlefm', 'button_action', 'preview', 'approval', 'connector_call'];
 
 /**
  * A source may post its fallback as a message of its own (e.g. with buttons) instead of the plain text: the renderer

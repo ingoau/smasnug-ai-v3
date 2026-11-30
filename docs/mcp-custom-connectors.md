@@ -145,7 +145,8 @@ characters of descriptions + schemas, ~3k tokens) in a turn, the connector tools
   dropped unless its schema allows null), then calls the tool's own built tool, so identity, mode, verifier, approval
   cards, limits, audit and scrubbing are unchanged. Its refusals start `Not run:` (counted as tool errors by the eval detectors);
 - the same build-time filters apply: `always_block` tools aren't in the index, prompt-mode tools aren't in a `!p`
-  turn's index and `use_connector` doesn't find them.
+  turn's index and `use_connector` doesn't find them;
+- `use_connector({ …, background: true })` starts the call without waiting for it (see Background calls).
 
 Why: dozens of third-party tool definitions in every step cost latency, make the (Haiku, low effort) front agent pick
 the wrong tool more often, and, since they differ per speaker and sit before the system prompt in the cached prefix,
@@ -194,6 +195,40 @@ Home applies even to a turn that already built its tools.
   thread) can then make it act on the owner's account without a check. App Home says what each mode does; prefer
   Auto-check or Ask me for writes in shared channels.
 
+## Background calls
+
+`use_connector({ tool, arguments, background: true })` (`src/features/connectors/background.ts`) lets the agent start a
+slow call, or one whose result it doesn't need in this turn, and get the result later. It works like a subagent's
+result or an approval card:
+
+- **In the turn:** every check runs as usual (identity, connector unchanged, mode, `credential_use` limit, the auto-mode
+  verifier). Only a call that may run now (always allow, or auto once the check approved it) goes to the background.
+  A call that needs approval gets its card as before, since the card's outcome turn already reports back later. The
+  tool then inserts a `connector_background_calls` row (migration 361). The arguments, the connection generation and
+  the connector's URL / auth type are sealed with the owner's vault key and nulled once settled. It enqueues a
+  `connector-calls` job (`{ callId }`) and returns `Started in the background (call <id>) …` at once. The row is keyed by
+  (turn, tool call id), so a retried step doesn't start a second call. Each owner may have at most
+  `BACKGROUND_CALLS_MAX` (5) unsettled calls.
+- **The job** claims the row (`queued → running`). Then it checks again: no outcome turn may run (thread gone, paused,
+  suspended…) → skipped, nothing runs; connector switched off or changed; the mode is now `always_block` or stricter than
+  when the call started (always allow → auto → ask) → refused, nothing runs. Then it calls with a 5-minute limit
+  (`BACKGROUND_CALL_TIMEOUT_MS`; a call in the turn gets 30 s). The generation check refuses a reconnected or replaced
+  connection, and a disconnect aborts the call. The audit row carries `background: true`.
+- **The result** reaches the agent as an outcome turn (source `connector_call`, `src/features/outcome-turn.ts`) in the
+  same thread, with the owner as speaker (status shown, reply expected). Its input is
+  `<connector_result id connector tool status="ok|error|failed|interrupted">` with the scrubbed, untrusted result. The
+  final status and the turn insert commit together, so each call reports exactly once. If the turn shows nothing, the
+  code posts its fallback ("Done: Notes `get_note` finished." / "… failed." / "… didn't run.").
+- **Sweep** (`connectors:background-sweep`, every minute): a `running` row past its limit plus 2 minutes (the worker
+  died) is reported as interrupted ("may or may not have run"). A `queued` row nobody took within 10 minutes is
+  reported as not run. Settled rows are deleted after 7 days. Privacy withdrawal deletes the owner's rows.
+- **Private (`!p`) turns** run the call in the turn instead, with a note, because the outcome turn wouldn't be private.
+  `!stop` doesn't cancel a background call (like background subagents).
+- **Limits:** only `use_connector` takes the flag, so it applies when connector tools are deferred (tool search).
+  Tools offered directly carry the server's own schema and have no `background` argument. The outcome turn is a
+  scheduled turn, so it has no connector tools: the agent reports the result but can't chain another connector call
+  until the owner writes again.
+
 ## Shared-process controls
 
 - **Origin-pinned egress** (`egress.ts`): the MCP transport and the OAuth helper get a custom `fetch` over `safeFetch`
@@ -202,7 +237,7 @@ Home applies even to a turn that already built its tools.
   (needed for refreshes). While connecting, any public https origin is allowed (discovery may point anywhere) and
   recorded. No redirects are followed; responses over 4 MB fail. The long-lived server→client SSE stream (GET) is
   answered 405 locally: only request/response calls are made.
-- **Timeouts:** 10 s for listing tools, 30 s per call.
+- **Timeouts:** 10 s for listing tools, 30 s per call (5 min for a background call).
 - **Limits:** every call takes one `credential_use` (shared with the vault's credential uses).
 - **Revocation:** a call snapshots a Redis counter per (user, connector) and per user (before it reads the connection)
   and polls it every second; disconnect, reconnect and privacy withdrawal bump it, so a call running on any worker

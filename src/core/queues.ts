@@ -40,6 +40,11 @@ export const QUEUE = {
    * paced (Tier 2), resumable: { type: 'page', kind: 'people' | 'channels', startedAt, page }.
    */
   directory: 'directory',
+  /**
+   * Background MCP connector calls (src/features/connectors/background.ts): { callId }. Its own queue: a call may take
+   * minutes.
+   */
+  connectorCalls: 'connector-calls',
   /** Repeatable maintenance: sweeper, expiry, memory extraction, retention */
   maintenance: 'maintenance',
 } as const;
