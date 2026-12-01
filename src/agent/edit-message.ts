@@ -11,7 +11,8 @@
  * A deletion drops the records that may hold the message (traces, failure reports) like any deleted message
  * (PRIVACY.md): it isn't marked as the bot tidying up (noteSelfDeleted).
  *
- * An edit keeps the message's extras (charts, tables, images…), quick-reply buttons and plan card: a message whose
+ * An edit keeps the message's extras (charts, tables, images…), quick-reply buttons and plan card, and puts `Edited · `
+ * in front of its response-time footer (no footer: Slack's own "(edited)" mark is the only one). A message whose
  * layout is rebuilt from the DB (cards.reply_text, reply_buttons.reply_text) gets the new text there too, so a later
  * re-render (a button press, a card update) shows it rather than the old text.
  */
@@ -31,8 +32,8 @@ import { privateViewer, type FrontTurnState } from './turn-state.js';
 import { editMessage } from './reply.js';
 import { renderCardWithReplyText, rerenderButtonsMessage, scheduleCardRender } from './cards.js';
 import { loadReplyButtons, messageHasLiveCard, setReplyText } from './reply-buttons-store.js';
-import { extrasForMessage } from './charts-store.js';
-import { extrasFallback, footerBlock, replyBody } from './rich-blocks.js';
+import { extrasForMessage, saveReplyExtras } from './charts-store.js';
+import { extrasFallback, footerBlock, replyBody, type ReplyExtras } from './rich-blocks.js';
 import { MAX_MESSAGE_BLOCKS } from './slack-markdown.js';
 
 /** Result prefixes (turn-end.ts responseSucceeded matches them). */
@@ -99,22 +100,66 @@ export async function rewriteReply(channelId: string, ts: string, text: string):
     select id from cards where channel_id = ${channelId} and message_ts = ${ts} and reply_text is not null order by id desc limit 1`;
   const [buttons] = await sql<{ id: number }[]>`
     select id from reply_buttons where channel_id = ${channelId} and message_ts = ${ts} order by id desc limit 1`;
-  const extras = await extrasForMessage(channelId, ts);
+  const stored = await extrasForMessage(channelId, ts);
+  // A response-time footer gets `Edited · ` in front. Stored first (card and button renders read it from the DB), put
+  // back if Slack refuses the edit.
+  const markEdited = Boolean(stored?.footer && !stored.edited);
+  const extras = markEdited ? { ...stored!, edited: true } : stored;
+  if (markEdited) await saveReplyExtras(channelId, ts, extras);
+  const cardId = card ? Number(card.id) : null;
+  const buttonsId = buttons ? Number(buttons.id) : null;
+  const progress = { sent: false };
+  try {
+    return await renderRewrite(channelId, ts, text, extras, cardId, buttonsId, progress);
+  } catch (err) {
+    if (markEdited && !progress.sent) await restoreFooter(channelId, ts, stored, cardId, buttonsId);
+    throw err;
+  }
+}
+
+/**
+ * Slack refused the edit: put the footer back. A card or buttons render in between may have shown `Edited · ` over the
+ * old text, so render the message again from the restored state (best effort).
+ */
+async function restoreFooter(channelId: string, ts: string, stored: ReplyExtras | null, cardId: number | null, buttonsId: number | null): Promise<void> {
+  try {
+    await saveReplyExtras(channelId, ts, stored);
+    if (cardId != null) await scheduleCardRender(cardId);
+    else if (buttonsId != null) {
+      const row = await loadReplyButtons(buttonsId);
+      if (row) await rerenderButtonsMessage(row);
+    }
+  } catch (err) {
+    log.warn({ err, ts }, 'edit_message: restoring the footer failed');
+  }
+}
+
+async function renderRewrite(
+  channelId: string,
+  ts: string,
+  text: string,
+  extras: ReplyExtras | null,
+  cardId: number | null,
+  buttonsId: number | null,
+  progress: { sent: boolean },
+): Promise<{ fallback: string }> {
   const fallback = extrasFallback(text, extras);
-  if (card) {
+  if (cardId != null) {
     // The message is rendered from its plan card (reply text, buttons, extras): render it with the new text, then store
     // the text so later renders keep it (a render that raced this one is settled by the scheduled one).
-    await renderCardWithReplyText(Number(card.id), text);
+    await renderCardWithReplyText(cardId, text);
+    progress.sent = true;
     await sql`update cards set reply_text = ${text} where channel_id = ${channelId} and message_ts = ${ts} and reply_text is not null`;
-    if (buttons) await setReplyText(Number(buttons.id), text);
-    await scheduleCardRender(Number(card.id));
+    if (buttonsId != null) await setReplyText(buttonsId, text);
+    await scheduleCardRender(cardId);
     return { fallback };
   }
-  if (buttons) {
-    const row = await loadReplyButtons(Number(buttons.id));
+  if (buttonsId != null) {
+    const row = await loadReplyButtons(buttonsId);
     if (row) {
       // Slack first: a refused edit leaves the stored text as it was.
       await rerenderButtonsMessage({ ...row, replyText: text });
+      progress.sent = true;
       await setReplyText(row.id, text);
       return { fallback };
     }

@@ -41,14 +41,19 @@ export interface ReplyExtras {
   degraded?: boolean;
   /** One small line shown under everything else as a context block (the response time, `footerBlock`). */
   footer?: string;
+  /** The bot rewrote the message since (edit_message): the footer starts with `Edited · `. */
+  edited?: boolean;
 }
 
 /** True if the extras have anything to store or render (items or a footer). */
 export const hasExtras = (extras: ReplyExtras | null | undefined): extras is ReplyExtras => Boolean(extras?.items.length || extras?.footer);
 
+/** The footer line: the response time, with `Edited · ` in front once the bot rewrote the message. */
+export const footerText = (extras: ReplyExtras): string => (extras.edited ? `Edited · ${extras.footer}` : (extras.footer ?? ''));
+
 /** The footer as the message's last block (a context block: small grey text), or none. */
 export function footerBlock(extras: ReplyExtras | null | undefined, idPrefix = ''): { type: 'context'; block_id: string; elements: { type: 'mrkdwn'; text: string }[] }[] {
-  return extras?.footer ? [{ type: 'context', block_id: `${idPrefix}reply_footer`, elements: [{ type: 'mrkdwn', text: extras.footer }] }] : [];
+  return extras?.footer ? [{ type: 'context', block_id: `${idPrefix}reply_footer`, elements: [{ type: 'mrkdwn', text: footerText(extras) }] }] : [];
 }
 
 /** How long a response took, for the footer: `0.8s`, `12s`, `2m 05s`, `1h 03m`. */
@@ -796,13 +801,13 @@ export function degradedFileIds(extras: ReplyExtras | null | undefined): string[
 
 /** Stored form (reply_extras): plain JSON text, so the camelCase transform never touches block keys. */
 export function serializeExtras(extras: ReplyExtras): string {
-  return JSON.stringify({ items: extras.items, ...(extras.degraded ? { degraded: true } : {}), ...(extras.footer ? { footer: extras.footer } : {}) });
+  return JSON.stringify({ items: extras.items, ...(extras.degraded ? { degraded: true } : {}), ...(extras.footer ? { footer: extras.footer } : {}), ...(extras.edited ? { edited: true } : {}) });
 }
 
 export function parseExtras(raw: unknown): ReplyExtras | null {
   if (typeof raw !== 'string' || !raw) return null;
   try {
-    const o = JSON.parse(raw) as { items?: unknown; degraded?: unknown; footer?: unknown };
+    const o = JSON.parse(raw) as { items?: unknown; degraded?: unknown; footer?: unknown; edited?: unknown };
     if (!Array.isArray(o.items)) return null;
     const items = o.items.filter(
       (it): it is ReplyExtra =>
@@ -812,6 +817,7 @@ export function parseExtras(raw: unknown): ReplyExtras | null {
       items: items.map((it) => ({ ...it, fallback: String(it.fallback ?? ''), summary: String(it.summary ?? '') })),
       ...(o.degraded === true ? { degraded: true } : {}),
       ...(typeof o.footer === 'string' && o.footer ? { footer: o.footer } : {}),
+      ...(o.edited === true ? { edited: true } : {}),
     };
   } catch {
     return null;

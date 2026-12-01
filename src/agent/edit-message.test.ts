@@ -9,6 +9,7 @@ import { upsertThread } from '../pipeline/store.js';
 import { editRetry } from './reply.js';
 import { deleteOwnMessage, editOwnMessage } from './edit-message.js';
 import { extrasFallback, keepVisible } from './rich-blocks.js';
+import { extrasForMessage, saveReplyExtras } from './charts-store.js';
 import { isHiddenMessage } from '../pipeline/guidelines.js';
 import { endsTurnAfterStep, responseSucceeded } from './turn-end.js';
 import { PRIVATE_HIDDEN_TOOLS } from './private-reply.js';
@@ -59,6 +60,7 @@ beforeEach(async () => {
 afterAll(async () => {
   remove();
   await sql`delete from reply_buttons where channel_id = ${channel}`;
+  await sql`delete from reply_charts where channel_id = ${channel}`;
   await sql`delete from cards where channel_id = ${channel}`;
   await sql`delete from sent_messages where channel_id = ${channel}`;
   await sql`delete from ephemeral_replies where channel_id = ${channel}`;
@@ -194,6 +196,41 @@ describe('edit_message', () => {
     const [row] = await sql<{ replyText: string }[]>`select reply_text from cards where id = ${c!.id}`;
     expect(row?.replyText).toBe('old text');
     expect((await stored(ts))?.text).toBe('old text');
+  });
+
+  it('puts "Edited" in front of the response-time footer, on every render path, once', async () => {
+    const plain = await message();
+    const withButtons = await message();
+    const withCard = await message();
+    for (const ts of [plain, withButtons, withCard]) await saveReplyExtras(channel, ts, { items: [], footer: 'Responded in 4.2s' });
+    await sql`insert into reply_buttons (thread_id, channel_id, turn_id, idempotency_key, labels, message_ts, reply_text)
+      values (${threadId}, ${channel}, 7, ${`edit-test:${withButtons}`}, ${sql.json(['Yes', 'No'])}, ${withButtons}, 'old text')`;
+    await sql`insert into cards (thread_id, channel_id, message_ts, reply_text, frozen) values (${threadId}, ${channel}, ${withCard}, 'old text', true)`;
+    const footerOf = (ts: string) => updates(ts).at(-1)?.args.blocks.find((b: any) => b.block_id?.endsWith('reply_footer'))?.elements[0].text;
+    for (const ts of [plain, withButtons, withCard]) {
+      expect(await editOwnMessage(ctx(), ts, 'new text')).toMatch(/^Edited/);
+      expect(footerOf(ts)).toBe('Edited · Responded in 4.2s');
+      expect(await extrasForMessage(channel, ts)).toMatchObject({ footer: 'Responded in 4.2s', edited: true });
+    }
+    // A second edit doesn't repeat it.
+    expect(await editOwnMessage(ctx(), plain, 'newer text')).toMatch(/^Edited/);
+    expect(footerOf(plain)).toBe('Edited · Responded in 4.2s');
+  });
+
+  it('adds no footer to a message without one, and leaves the footer alone when Slack refuses', async () => {
+    const bare = await message();
+    expect(await editOwnMessage(ctx(), bare, 'new text')).toMatch(/^Edited/);
+    expect(JSON.stringify(updates(bare)[0]!.args.blocks)).not.toContain('Edited');
+    const refused = await message();
+    await saveReplyExtras(channel, refused, { items: [], footer: 'Responded in 4.2s' });
+    failWith = 'msg_too_long';
+    expect(await editOwnMessage(ctx(), refused, 'x')).toMatch(/^Not edited/);
+    expect(await extrasForMessage(channel, refused)).toEqual({ items: [], footer: 'Responded in 4.2s' });
+    const refusedCard = await message();
+    await saveReplyExtras(channel, refusedCard, { items: [], footer: 'Responded in 4.2s' });
+    await sql`insert into cards (thread_id, channel_id, message_ts, reply_text, frozen) values (${threadId}, ${channel}, ${refusedCard}, 'old text', true)`;
+    expect(await editOwnMessage(ctx(), refusedCard, 'x')).toMatch(/^Not edited/);
+    expect(await extrasForMessage(channel, refusedCard)).toEqual({ items: [], footer: 'Responded in 4.2s' });
   });
 
   it("reports Slack's refusal and leaves the stored copy", async () => {
