@@ -106,20 +106,49 @@ export async function rewriteReply(channelId: string, ts: string, text: string):
   const markEdited = Boolean(stored?.footer && !stored.edited);
   const extras = markEdited ? { ...stored!, edited: true } : stored;
   if (markEdited) await saveReplyExtras(channelId, ts, extras);
+  const cardId = card ? Number(card.id) : null;
+  const buttonsId = buttons ? Number(buttons.id) : null;
+  const progress = { sent: false };
   try {
-    return await renderRewrite(channelId, ts, text, extras, card ? Number(card.id) : null, buttons ? Number(buttons.id) : null);
+    return await renderRewrite(channelId, ts, text, extras, cardId, buttonsId, progress);
   } catch (err) {
-    if (markEdited) await saveReplyExtras(channelId, ts, stored).catch((e) => log.warn({ err: e, ts }, 'edit_message: restoring footer failed'));
+    if (markEdited && !progress.sent) await restoreFooter(channelId, ts, stored, cardId, buttonsId);
     throw err;
   }
 }
 
-async function renderRewrite(channelId: string, ts: string, text: string, extras: ReplyExtras | null, cardId: number | null, buttonsId: number | null): Promise<{ fallback: string }> {
+/**
+ * Slack refused the edit: put the footer back. A card or buttons render in between may have shown `Edited · ` over the
+ * old text, so render the message again from the restored state (best effort).
+ */
+async function restoreFooter(channelId: string, ts: string, stored: ReplyExtras | null, cardId: number | null, buttonsId: number | null): Promise<void> {
+  try {
+    await saveReplyExtras(channelId, ts, stored);
+    if (cardId != null) await scheduleCardRender(cardId);
+    else if (buttonsId != null) {
+      const row = await loadReplyButtons(buttonsId);
+      if (row) await rerenderButtonsMessage(row);
+    }
+  } catch (err) {
+    log.warn({ err, ts }, 'edit_message: restoring the footer failed');
+  }
+}
+
+async function renderRewrite(
+  channelId: string,
+  ts: string,
+  text: string,
+  extras: ReplyExtras | null,
+  cardId: number | null,
+  buttonsId: number | null,
+  progress: { sent: boolean },
+): Promise<{ fallback: string }> {
   const fallback = extrasFallback(text, extras);
   if (cardId != null) {
     // The message is rendered from its plan card (reply text, buttons, extras): render it with the new text, then store
     // the text so later renders keep it (a render that raced this one is settled by the scheduled one).
     await renderCardWithReplyText(cardId, text);
+    progress.sent = true;
     await sql`update cards set reply_text = ${text} where channel_id = ${channelId} and message_ts = ${ts} and reply_text is not null`;
     if (buttonsId != null) await setReplyText(buttonsId, text);
     await scheduleCardRender(cardId);
@@ -130,6 +159,7 @@ async function renderRewrite(channelId: string, ts: string, text: string, extras
     if (row) {
       // Slack first: a refused edit leaves the stored text as it was.
       await rerenderButtonsMessage({ ...row, replyText: text });
+      progress.sent = true;
       await setReplyText(row.id, text);
       return { fallback };
     }

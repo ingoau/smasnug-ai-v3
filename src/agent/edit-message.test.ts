@@ -226,6 +226,11 @@ describe('edit_message', () => {
     failWith = 'msg_too_long';
     expect(await editOwnMessage(ctx(), refused, 'x')).toMatch(/^Not edited/);
     expect(await extrasForMessage(channel, refused)).toEqual({ items: [], footer: 'Responded in 4.2s' });
+    const refusedCard = await message();
+    await saveReplyExtras(channel, refusedCard, { items: [], footer: 'Responded in 4.2s' });
+    await sql`insert into cards (thread_id, channel_id, message_ts, reply_text, frozen) values (${threadId}, ${channel}, ${refusedCard}, 'old text', true)`;
+    expect(await editOwnMessage(ctx(), refusedCard, 'x')).toMatch(/^Not edited/);
+    expect(await extrasForMessage(channel, refusedCard)).toEqual({ items: [], footer: 'Responded in 4.2s' });
   });
 
   it("reports Slack's refusal and leaves the stored copy", async () => {
