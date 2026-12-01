@@ -20,6 +20,7 @@ import { parseThreadId, threadTsArg } from '../../core/events.js';
 import { slackCall } from '../../core/slack.js';
 import { sql } from '../../db/index.js';
 import { log } from '../../log.js';
+import { lateResultText, recordLateResult } from '../../agent/tool-calls.js';
 import { outcomeSkipReason, settleWithOutcome } from '../outcome-turn.js';
 import { mrkdwnEscape, respond, truncate } from '../util.js';
 import { audit } from './audit.js';
@@ -44,6 +45,9 @@ export interface ApprovalRow {
   cardChannel: string | null;
   cardTs: string | null;
   expiresAt: Date;
+  /** Outcome mode: the front turn + model tool call that asked (its stored result is the outcome, tool-calls.ts). */
+  turnId: number | null;
+  toolCallId: string | null;
 }
 
 export interface ApprovalRequest {
@@ -67,6 +71,8 @@ export interface ApprovalRequest {
   /** For credential audit rows. */
   credentialName?: string;
   tool?: string;
+  /** Outcome mode: the front tool call that asks; the outcome is stored as its result (recordLateResult). */
+  toolCall?: { turnId?: number; callId?: string };
 }
 
 export type RequestResult = { status: 'granted' } | { status: 'pending'; id: string } | { status: 'failed'; reason: string };
@@ -90,7 +96,7 @@ export const APPROVE_ONCE = 'vault:approve_once';
 export const APPROVE_WINDOW = 'vault:approve_window';
 export const DENY = 'vault:deny';
 
-const COLS = sql`id, owner_id, credential_id, kind, mode, thread_id, title, detail, allow_window, grant_key, status, scope, card_channel, card_ts, expires_at`;
+const COLS = sql`id, owner_id, credential_id, kind, mode, thread_id, title, detail, allow_window, grant_key, status, scope, card_channel, card_ts, expires_at, turn_id::int as turn_id, tool_call_id`;
 
 export async function hasGrant(ownerId: string, grantKey: string, threadId: string): Promise<boolean> {
   const [r] = await sql`select 1 from vault_grants where owner_id = ${ownerId} and grant_key = ${grantKey} and thread_id = ${threadId} and expires_at > now()`;
@@ -145,9 +151,10 @@ export async function requestApproval(req: ApprovalRequest): Promise<RequestResu
   const allowWindow = Boolean(req.grantKey) && (req.allowWindow ?? true);
   const payloadEnc = req.payload === undefined ? null : sealFor(req.ownerId, JSON.stringify(req.payload));
   const [row] = await sql<ApprovalRow[]>`
-    insert into vault_approvals (owner_id, credential_id, kind, mode, thread_id, title, detail, payload_enc, allow_window, grant_key, expires_at)
+    insert into vault_approvals (owner_id, credential_id, kind, mode, thread_id, title, detail, payload_enc, allow_window, grant_key, expires_at, turn_id, tool_call_id)
     values (${req.ownerId}, ${req.credentialId ?? null}, ${req.kind}, ${req.mode}, ${req.threadId}, ${req.title},
-            ${sql.json(req.detail as any)}, ${payloadEnc}, ${allowWindow}, ${req.grantKey ?? null}, ${expiresAt})
+            ${sql.json(req.detail as any)}, ${payloadEnc}, ${allowWindow}, ${req.grantKey ?? null}, ${expiresAt},
+            ${req.toolCall?.turnId ?? null}, ${req.toolCall?.callId ?? null})
     returning ${COLS}`;
   const id = row!.id;
   const minutes = Math.round(limits.vaultApprovalTtlMs / 60_000);
@@ -235,6 +242,11 @@ export async function decide(row: ApprovalRow, status: Exclude<ApprovalStatus, '
   }
   await decidedHooks.get(row.kind)?.(claimed, status).catch((err) => log.warn({ err, kind: row.kind }, 'approval decided hook failed'));
   if (claimed.mode === 'outcome' && status !== 'cancelled') await settle(claimed, status);
+  // A cancelled card brings no outcome turn; its call's stored result still shouldn't say "awaiting approval".
+  if (claimed.mode === 'outcome' && status === 'cancelled')
+    await sql
+      .begin((tx) => recordLateResult(tx, { turnId: claimed.turnId, callId: claimed.toolCallId, output: lateResultText(outcomeInput(claimed, 'cancelled', 'The card was cancelled before the owner answered; nothing ran.'), '</approval_outcome>') }))
+      .catch((err) => log.warn({ err, id: claimed.id }, 'recording a cancelled approval failed'));
   return claimed;
 }
 
@@ -255,6 +267,13 @@ function defaultFallback(row: ApprovalRow, decision: 'approved' | 'denied' | 'ex
 const settledTransition = (id: string) => async (tx: TransactionSql<{}>) =>
   (await tx`update vault_approvals set settled_at = now() where id = ${id} and settled_at is null returning id`).length > 0;
 
+/** Settle the row and, in the same transaction, store the outcome as the asking tool call's result (get_tool_result). */
+const settleAndRecord = (row: ApprovalRow, outcome: string) => async (tx: TransactionSql<{}>) => {
+  if (!(await settledTransition(row.id)(tx))) return false;
+  await recordLateResult(tx, { turnId: row.turnId, callId: row.toolCallId, output: lateResultText(outcome, '</approval_outcome>') });
+  return true;
+};
+
 async function settle(row: ApprovalRow, decision: 'approved' | 'denied' | 'expired'): Promise<void> {
   const exec = executors.get(row.kind);
   if (!exec) {
@@ -266,7 +285,8 @@ async function settle(row: ApprovalRow, decision: 'approved' | 'denied' | 'expir
   if (skip) {
     await sql`update vault_approvals set payload_enc = null where id = ${row.id}`;
     log.info({ id: row.id, kind: row.kind, decision, skip }, 'vault approval: no outcome turn may run, action not run');
-    await settleWithOutcome({ threadId: row.threadId, speakerId: row.ownerId, source: 'approval', sourceRef: row.id, input: '', isMention: true, skip, transition: settledTransition(row.id) }).catch((err) =>
+    const notRun = outcomeInput(row, decision, `Nothing ran: no turn could run in this thread (${skip}).`);
+    await settleWithOutcome({ threadId: row.threadId, speakerId: row.ownerId, source: 'approval', sourceRef: row.id, input: '', isMention: true, skip, transition: settleAndRecord(row, notRun) }).catch((err) =>
       log.error({ err, id: row.id }, 'approval outcome (skipped) failed'),
     );
     return;
@@ -299,7 +319,7 @@ async function settle(row: ApprovalRow, decision: 'approved' | 'denied' | 'expir
     fallback: out.fallback ?? defaultFallback(row, decision),
     // The owner just acted (or the card expired on them): status from the start, and a reply is expected.
     isMention: true,
-    transition: settledTransition(row.id),
+    transition: settleAndRecord(row, out.input),
   }).catch((err) => log.error({ err, id: row.id }, 'approval outcome failed'));
 }
 
@@ -321,15 +341,16 @@ export async function settleInterrupted(): Promise<void> {
       : decision === 'denied'
         ? 'The owner denied it; nothing ran.'
         : 'The approval card expired; nothing ran.';
+    const input = outcomeInput(r, interrupted ? 'interrupted' : decision, body);
     await settleWithOutcome({
       threadId: r.threadId,
       speakerId: r.ownerId,
       source: 'approval',
       sourceRef: r.id,
-      input: outcomeInput(r, interrupted ? 'interrupted' : decision, body),
+      input,
       fallback: defaultFallback(r, interrupted ? 'interrupted' : decision),
       isMention: true,
-      transition: settledTransition(r.id),
+      transition: settleAndRecord(r, input),
     }).catch((err) => log.warn({ err, id: r.id }, 'settling an interrupted approval failed'));
   }
 }
