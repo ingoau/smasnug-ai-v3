@@ -863,7 +863,8 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
   const tools = toolsFor('front', { threadId: turn.threadId, channelId, threadTs, speakerId: turn.authorId, turnId, abortSignal: stopAbort.signal, extras });
   for (const name of hiddenToolsFor(codeChannels)) delete tools[name];
   if (privateTo) for (const name of PRIVATE_HIDDEN_TOOLS) delete tools[name];
-  // MCP connectors (docs/mcp-custom-connectors.md): the speaker's own connected services, on their own user turns only
+  // MCP connectors (docs/mcp-custom-connectors.md): the speaker's own connected services, on their own turns only (their
+  // message, or the outcome of their own approval card / background connector call)
   // (filtered at build time; prompt-mode tools left out of private turns). Never replaces a built-in tool. Loaded while
   // the context is built (a cold tool list is a network call); merged before the model runs, waiting at most
   // CONNECTOR_TOOLS_GRACE_MS more: a slower connector sits this turn out (a note tells the model). Never throws.

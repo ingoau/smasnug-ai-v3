@@ -5,7 +5,6 @@
  */
 import type { ModelMessage } from 'ai';
 import { sql } from '../db/index.js';
-import type { TurnRow } from '../core/types.js';
 import { appendEvent, shortId } from '../core/events.js';
 import { enqueue, QUEUE } from '../core/queues.js';
 import { takeLimit } from '../features/guard.js';
@@ -149,8 +148,18 @@ export type MessageResult =
 export async function messageSubagent(opts: {
   threadId: string;
   turnId: number;
-  /** Kind of the calling turn: a non-user turn (or another speaker) revokes the subagent's vault trust. */
-  turnKind?: TurnRow['kind'];
+  /**
+   * The calling turn is the speaker's own (their message, or their own vault approval's outcome: identity.ts
+   * isOwnerTurn). Any other turn (reminder, watch, other outcomes, synthesis), or another speaker, revokes the
+   * subagent's vault trust.
+   */
+  ownerTurn?: boolean;
+  /**
+   * The calling turn is a user turn (the owner's message). An owner turn that isn't (their approved card's outcome,
+   * whose input carries untrusted tool output) keeps the subagent's trust but drops its "Allow for 10 min" grants, so
+   * every further credential use needs a fresh click.
+   */
+  userTurn?: boolean;
   speakerId: string;
   subagentId: string;
   text: string;
@@ -167,11 +176,13 @@ export async function messageSubagent(opts: {
   const res = await sql.begin(async (tx): Promise<MessageResult | { error: string }> => {
     const [sa] = await tx<SubagentRow[]>`select * from subagents where id = ${opts.subagentId} for update`;
     if (!sa) return { error: `No subagent ${opts.subagentId}.` };
-    // Steered or resumed by someone other than its owner, or by a non-user turn (reminder, watch, outcome, synthesis):
-    // it loses its owner's vault for good (docs/vault.md, "Identity"). Same transaction as the inbox / run insert, so
+    // Steered or resumed by someone other than its owner, or by a turn that isn't the owner's own (reminder, watch,
+    // synthesis, an outcome other than their own vault approval): it loses its owner's vault for good (docs/vault.md, "Identity"). Same transaction as the inbox / run insert, so
     // the run never reads the message while still trusted.
-    if ((sa.status === 'running' || sa.status === 'idle') && sa.vaultTrusted && (opts.turnKind !== 'user' || opts.speakerId !== sa.ownerId))
+    if ((sa.status === 'running' || sa.status === 'idle') && sa.vaultTrusted && (!opts.ownerTurn || opts.speakerId !== sa.ownerId))
       await tx`update subagents set vault_trusted = false where id = ${sa.id}`;
+    else if (sa.vaultTrusted && !opts.userTurn && (sa.status === 'running' || sa.status === 'idle'))
+      await tx`delete from vault_grants where owner_id = ${sa.ownerId} and grant_key like ${`sa:${sa.id}:%`}`;
     if (sa.status === 'running') {
       await tx`insert into subagent_inbox (subagent_id, text) values (${sa.id}, ${opts.text})`;
       const note = oneLine(opts.note || deriveSteerNote(opts.text), 80);

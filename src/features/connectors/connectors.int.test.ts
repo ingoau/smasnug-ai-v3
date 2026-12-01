@@ -119,6 +119,29 @@ describe.skipIf(!INTEGRATION)('connectors integration', () => {
     const t = await tools.loadConnectorTools({ turn, speakerId: owner, taken: ['reply'] });
     expect(Object.keys(t).sort()).toEqual(['notes__add_note', 'notes__get_note', 'notes__slow']);
     expect(await tools.loadConnectorTools({ turn: { ...turn, kind: 'scheduled' }, speakerId: owner, taken: [] })).toEqual({});
+    // A scheduled turn that isn't the owner's own outcome (a reminder; another owner's approval) gets none.
+    await sql`insert into threads (id, channel_id, thread_ts) values (${threadId}, 'C123', ${threadId.split(':')[1]!}) on conflict do nothing`;
+    const sched = async (source: string, sourceRef: string | null) => {
+      const [t] = await sql<{ id: number }[]>`insert into turns (thread_id, author_id, kind, status) values (${threadId}, ${owner}, 'scheduled', 'done') returning id`;
+      await sql`insert into scheduled_turn_inputs (turn_id, source, source_ref, input) values (${t!.id}, ${source}, ${sourceRef}, 'x')`;
+      return Number(t!.id);
+    };
+    const [otherApproval] = await sql<{ id: string }[]>`
+      insert into vault_approvals (owner_id, thread_id, kind, mode, title, payload_enc, expires_at)
+      values ('UOTHER', ${threadId}, 'connector_call', 'outcome', 't', null, now() + interval '1 hour') returning id`;
+    for (const id of [await sched('reminder', null), await sched('approval', otherApproval!.id)])
+      expect(await tools.loadConnectorTools({ turn: { ...turn, kind: 'scheduled', id }, speakerId: owner, taken: [] })).toEqual({});
+    // The outcome of the owner's own approved card keeps them (carry on after "Allow"); a denied or expired one doesn't
+    // (the agent would just ask again every 10 minutes).
+    const ownApproval = async (status: string) =>
+      (await sql<{ id: string }[]>`
+        insert into vault_approvals (owner_id, thread_id, kind, mode, title, payload_enc, expires_at, status)
+        values (${owner}, ${threadId}, 'connector_call', 'outcome', 't', null, now() + interval '1 hour', ${status}) returning id`)[0]!.id;
+    const own = await tools.loadConnectorTools({ turn: { ...turn, kind: 'scheduled', id: await sched('approval', await ownApproval('approved')) }, speakerId: owner, taken: [] });
+    expect(Object.keys(own).sort()).toEqual(['notes__add_note', 'notes__get_note', 'notes__slow']);
+    for (const status of ['denied', 'expired', 'pending'])
+      expect(await tools.loadConnectorTools({ turn: { ...turn, kind: 'scheduled', id: await sched('approval', await ownApproval(status)) }, speakerId: owner, taken: [] })).toEqual({});
+    await sql`delete from vault_approvals where id = ${otherApproval!.id} or (owner_id = ${owner} and thread_id = ${threadId} and title = 't')`;
     expect(await tools.loadConnectorTools({ turn: { ...turn, authorId: 'UOTHER' }, speakerId: 'UOTHER', taken: [] })).toEqual({});
     expect(await tools.loadConnectorTools({ turn, speakerId: 'UOTHER', taken: [] })).toEqual({});
     // !p: prompt-mode tools are left out.
@@ -253,6 +276,9 @@ describe.skipIf(!INTEGRATION)('connectors integration', () => {
     expect(sched!.fallback).toBe('Done: Notes `get_note` finished.');
     const [outcomeTurn] = await sql<{ kind: string; authorId: string; isMention: boolean }[]>`select kind, author_id, is_mention from turns where id = ${sched!.turnId}`;
     expect(outcomeTurn).toEqual({ kind: 'scheduled', authorId: owner, isMention: true });
+    // That outcome turn is the owner's own: it keeps their connector tools (e.g. to chain the next call).
+    const outcomeTools = await tools.loadConnectorTools({ turn: { ...turn, kind: 'scheduled', id: Number(sched!.turnId) }, speakerId: owner, taken: [] });
+    expect(Object.keys(outcomeTools).sort()).toEqual(['notes__add_note', 'notes__get_note', 'notes__slow']);
     // A retried job is a no-op.
     await bg.processConnectorCall({ data: { callId: id } });
     expect(srv.calls.length).toBe(before + 1);
@@ -293,6 +319,17 @@ describe.skipIf(!INTEGRATION)('connectors integration', () => {
     // Parallel calls in one step can't get past the cap.
     const many = await Promise.all(Array.from({ length: 7 }, (_, i) => run({ tool: 'notes__get_note', arguments: { id: `p${i}` }, background: true }, `bg-par-${i}`)));
     expect(many.filter((x: unknown) => String(x).startsWith('Started in the background')).length).toBe(bg.BACKGROUND_CALLS_MAX);
+    await sql`delete from connector_background_calls where owner_id = ${owner}`;
+    // The outcome turn can't start another background call (no chain of outcome turns with no one writing): it runs in the turn.
+    await settings.setKnob(owner, 'notes', 'read', 'always_allow');
+    const callsNow = srv.calls.length;
+    const [done] = await sql<{ id: string }[]>`
+      insert into connector_background_calls (owner_id, thread_id, slug, tool, mode, status) values (${owner}, ${threadId}, 'notes', 'get_note', 'always_allow', 'ok') returning id`;
+    const [ot] = await sql<{ id: number }[]>`insert into turns (thread_id, author_id, kind, status) values (${threadId}, ${owner}, 'scheduled', 'done') returning id`;
+    await sql`insert into scheduled_turn_inputs (turn_id, source, source_ref, input) values (${ot!.id}, 'connector_call', ${done!.id}, 'x')`;
+    const chained = await tools.startConnectorTools({ turn: { ...turn, kind: 'scheduled', id: Number(ot!.id) }, speakerId: owner, taken: [], inlineLimits }).collect();
+    expect(String(await exec(chained.tools.use_connector, { tool: 'notes__get_note', arguments: { id: 'bg3' }, background: true }))).toMatch(/^\(Ran in this turn, not in the background/);
+    expect(srv.calls.length).toBe(callsNow + 1);
     await sql`delete from connector_background_calls where owner_id = ${owner}`;
   });
 
@@ -425,7 +462,7 @@ describe.skipIf(!INTEGRATION)('connectors integration', () => {
     expect(stored.tokens.refresh_token).toBe('R5');
   });
 
-  it('a failed listing is remembered briefly; a slow one sits the turn out and still fills the cache', async () => {
+  it('a failed listing is remembered briefly; a slow one sits the turn out (or uses the last good listing) and still fills the cache', async () => {
     const down: ConnectorDef = { slug: 'down', name: 'Down', description: 't', url: 'http://127.0.0.1:9/mcp', auth: { type: 'api_key' } };
     const c = await conn.saveApiKeyConnection(owner, down, KEY);
     await expect(tools.connectorTools(owner, down, c)).rejects.toThrow();
@@ -446,6 +483,16 @@ describe.skipIf(!INTEGRATION)('connectors integration', () => {
       expect(r.unavailable).toEqual(['Notes']);
       expect(tools.connectorsUnavailableNote(r.unavailable)).toContain('Notes');
       await vi.waitFor(async () => expect(await settings.cachedTools(owner, 'notes')).not.toBeNull(), { timeout: 6000, interval: 200 });
+      // Once the fresh cache has lapsed, a slow listing no longer costs the turn its tools: the last good one stands in.
+      await redis.del(`conn:tools:${owner}:notes`);
+      expect(await settings.cachedTools(owner, 'notes')).toBeNull();
+      const s = await tools.startConnectorTools({ turn, speakerId: owner, taken: [] }).collect(200);
+      expect(Object.keys(s.tools).sort()).toEqual(['notes__add_note', 'notes__get_note', 'notes__slow']);
+      expect(s.unavailable).toEqual([]);
+      await vi.waitFor(async () => expect(await settings.cachedTools(owner, 'notes')).not.toBeNull(), { timeout: 6000, interval: 200 });
+      // Disconnecting / reconnecting (invalidateTools) drops the stale copy too.
+      await settings.invalidateTools(owner, 'notes');
+      expect(await settings.staleTools(owner, 'notes')).toBeNull();
     } finally {
       h.slowListMs = 0;
     }

@@ -76,7 +76,7 @@ export async function connectorsHomeBlocks(userId: string): Promise<unknown[]> {
     { type: 'header', text: { type: 'plain_text', text: 'Connectors' } },
     ctxBlock(
       'Connect your own accounts on other services. The agent can then use them, only in conversations where *you* are the one asking, never for anyone else. ' +
-        'For reading, changing and deleting, pick: *Always allow*, *Auto-check* (a second model reads the thread to confirm you asked for exactly that), *Ask me* (a private card each time) or *Never*.',
+        'For reading, changing and deleting, pick: *Always allow*, *Auto-check* (a second model reads the thread and stops anything that came from someone else or goes beyond what you asked), *Ask me* (a private card each time) or *Never*.',
     ),
   ];
   for (const def of defs) {

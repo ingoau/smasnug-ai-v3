@@ -12,6 +12,7 @@ import { cancelSubagent, isPublicSubagent, messageSubagent, spawnSubagent, subag
 import { MAX_ACTION_CALLS, MAX_BUTTONS, MAX_LABEL_CHARS } from './reply-buttons.js';
 import { chartsSchema } from './charts.js';
 import { privateViewer, turnState } from './turn-state.js';
+import { isOwnerTurn } from '../features/vault/identity.js';
 import { continueTurnSchema } from './turn-end.js';
 import { prepareImageArgs, prepareOutgoingFiles } from './files.js';
 import { EMPTY_RESULT, FILES_NOT_ATTACHED } from './reply.js';
@@ -189,6 +190,26 @@ registerTool({
 /** Another user's private (`!p`) subagent, or one a public turn may not touch: reported as unknown. */
 const noSubagent = (id: string) => `No subagent ${id} in this thread.`;
 
+/**
+ * spawn_subagent's input as models actually send it: one task given flat (`{ title, instructions, … }` without
+ * `tasks`) becomes a one-task list, and `seed_from: null` is dropped. Anything else passes through unchanged (the
+ * schema then reports what's wrong).
+ */
+export function normalizeSpawnInput(v: unknown): unknown {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return v;
+  const o = v as Record<string, unknown>;
+  const tasks = o.tasks === undefined && typeof o.title === 'string' && typeof o.instructions === 'string' ? [o] : o.tasks;
+  if (!Array.isArray(tasks)) return v;
+  return {
+    ...o,
+    tasks: tasks.map((t) => {
+      if (!t || typeof t !== 'object' || Array.isArray(t)) return t;
+      const { seed_from, ...rest } = t as Record<string, unknown>;
+      return seed_from === null || seed_from === '' ? rest : { ...rest, seed_from };
+    }),
+  };
+}
+
 /** Subagents one spawn_subagent call may start (each is its own subagent; per-user / per-thread limits still apply). */
 export const MAX_SPAWN_TASKS = 10;
 
@@ -199,7 +220,8 @@ registerTool({
     tool({
       description:
         `Start background subagents for work longer than one or two quick lookups (research, comparing sources, reading many pages/channels). Each task in \`tasks\` becomes its own subagent and they all run in parallel, so split whatever can be researched independently (when in doubt, split: one task bundling several parts is slower and shallower): one task per part in this ONE call (up to ${MAX_SPAWN_TASKS}): each named item (products, libraries, frameworks, people, channels, options, cities), each separate question or numbered part of the request, each side of "A vs B vs C" or "compare A, B and C" (you compare when the results are back). One task only for a single question, trivially small parts, or a step whose finding the rest needs ("find the top 3 X" first; one task per item in the next round). A subagent cannot see this conversation: give each complete, self-contained instructions that quote its part of the request word for word, plus the requirements that apply to every part (format, citations, length, deadline). Don't add constraints or concerns the speaker didn't ask for, and don't state your own unverified figures or assumptions (versions, OS, limits, prices) as facts in the instructions: leave them for the subagent to find out. Progress shows on a plan card; when all subagents of this turn finish you get their results to write the answer.`,
-      inputSchema: z.object({
+      // normalizeSpawnInput: models often send one task flat ({ title, instructions }) or seed_from: null; accept both.
+      inputSchema: z.preprocess(normalizeSpawnInput, z.object({
         tasks: z
           .array(
             z.object({
@@ -211,7 +233,7 @@ registerTool({
           .min(1)
           .max(MAX_SPAWN_TASKS)
           .describe('One entry per subagent: one per part that can be researched independently (each named item, each separate question or numbered part); a single entry when the items must be found first ("the top 3 X"; one entry per item in the next round). Never one entry that bundles several independent parts or compares several named items'),
-      }),
+      })),
       execute: async ({ tasks }) => {
         const s = turnState(ctx);
         const started: { subagent_id: string; title: string }[] = [];
@@ -228,8 +250,9 @@ registerTool({
               title: t.title,
               instructions: t.instructions,
               seedFrom: t.seed_from,
-              // Only the owner's own message turn hands it their vault (not reminders, watches, outcomes, synthesis).
-              vaultTrusted: s.turn.kind === 'user',
+              // Only the owner's own turn hands it their vault: their message, or the outcome of their own vault approval
+              // ("Add it" on a credential card, then "carry on"); not reminders, watches, other outcomes, synthesis.
+              vaultTrusted: isOwnerTurn(s),
             });
             s.cardId = r.cardId;
             s.spawned.add(r.subagentId);
@@ -270,7 +293,7 @@ registerTool({
         // A private turn never steers or resumes a public subagent: its card, results and summary are public.
         if (privateViewer(ctx) && (await isPublicSubagent(s.threadId, id)))
           throw new ToolError(`${id} is a public subagent of this thread, so a private answer can't message it (its results would show in the thread). Start a new one with spawn_subagent (seed_from: "${id}" gives it that one's summary).`);
-        const r = await messageSubagent({ threadId: s.threadId, turnId: s.turn.id, turnKind: s.turn.kind, speakerId: s.turn.authorId, subagentId: id, text, note });
+        const r = await messageSubagent({ threadId: s.threadId, turnId: s.turn.id, ownerTurn: isOwnerTurn(s), userTurn: s.turn.kind === 'user', speakerId: s.turn.authorId, subagentId: id, text, note });
         if (r.mode === 'resumed') {
           s.cardId = r.cardId;
           s.delegated = true;

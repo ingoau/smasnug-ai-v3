@@ -54,20 +54,42 @@ export const TOOLS_CACHE_TTL_S = 10 * 60;
 /** A listing that failed is not retried for this long (per owner + connector), so a down server doesn't slow every turn. */
 export const TOOLS_FAILURE_TTL_S = 2 * 60;
 const toolsKey = (ownerId: string, slug: string) => `conn:tools:${ownerId}:${slug}`;
+/**
+ * The last good listing, kept much longer than the fresh cache: a turn whose listing is too slow (a server that
+ * takes longer than CONNECTOR_TOOLS_GRACE_MS to list, as soon as the 10-minute cache has lapsed) uses it instead of
+ * sitting the connector out. Every call still re-checks the connection, the settings and the mode.
+ */
+export const TOOLS_STALE_TTL_S = 24 * 60 * 60;
 const toolsFailKey = (ownerId: string, slug: string) => `conn:toolsfail:${ownerId}:${slug}`;
+const toolsStaleKey = (ownerId: string, slug: string) => `conn:toolsstale:${ownerId}:${slug}`;
 
-export async function cachedTools(ownerId: string, slug: string): Promise<CachedTool[] | null> {
-  const raw = await redis.get(toolsKey(ownerId, slug)).catch(() => null);
+function parseTools(raw: string | null): CachedTool[] | null {
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as CachedTool[];
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? (v as CachedTool[]) : null;
   } catch {
     return null;
   }
 }
 
+export async function cachedTools(ownerId: string, slug: string): Promise<CachedTool[] | null> {
+  return parseTools(await redis.get(toolsKey(ownerId, slug)).catch(() => null));
+}
+
+/** The last good listing (up to TOOLS_STALE_TTL_S old), for a turn whose fresh listing is too slow. */
+export async function staleTools(ownerId: string, slug: string): Promise<CachedTool[] | null> {
+  return parseTools(await redis.get(toolsStaleKey(ownerId, slug)).catch(() => null));
+}
+
 export async function cacheTools(ownerId: string, slug: string, tools: CachedTool[]): Promise<void> {
-  await redis.set(toolsKey(ownerId, slug), JSON.stringify(tools), 'EX', TOOLS_CACHE_TTL_S).catch(() => {});
+  const json = JSON.stringify(tools);
+  await redis
+    .multi()
+    .set(toolsKey(ownerId, slug), json, 'EX', TOOLS_CACHE_TTL_S)
+    .set(toolsStaleKey(ownerId, slug), json, 'EX', TOOLS_STALE_TTL_S)
+    .exec()
+    .catch(() => {});
 }
 
 /** The reason of a recent failed listing (negative cache), or null. */
@@ -80,7 +102,7 @@ export async function cacheToolsFailure(ownerId: string, slug: string, reason: s
 }
 
 export async function invalidateTools(ownerId: string, slug: string): Promise<void> {
-  await redis.del(toolsKey(ownerId, slug), toolsFailKey(ownerId, slug)).catch(() => {});
+  await redis.del(toolsKey(ownerId, slug), toolsFailKey(ownerId, slug), toolsStaleKey(ownerId, slug)).catch(() => {});
 }
 
 // --- revocation -----------------------------------------------------------------------------------------------------
