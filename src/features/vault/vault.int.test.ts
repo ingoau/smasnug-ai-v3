@@ -107,7 +107,9 @@ describe.skipIf(!INTEGRATION)('vault integration', () => {
     const t = toolsFor('front', frontCtx(owner) as any);
     const out = await exec(t.request_credential, { name: 'jira', type: 'login', website: 'jira.example.com', why: 'to read your tickets' });
     expect(out).toContain('Asked');
-    const [row] = await sql<{ id: string }[]>`select id from vault_approvals where owner_id = ${owner} and kind = 'credential_request'`;
+    const [row] = await sql<{ id: string; turnId: number; toolCallId: string }[]>`select id, turn_id::int as turn_id, tool_call_id from vault_approvals where owner_id = ${owner} and kind = 'credential_request'`;
+    // The card remembers the asking call (its outcome becomes that call's stored result).
+    expect(row).toMatchObject({ turnId: 1, toolCallId: 'tc' });
     await approvals.handleApprovalAction(click(owner, approvals.DENY, row!.id) as any);
     await approvals.handleApprovalAction(click(owner, approvals.DENY, row!.id) as any);
     const turns = await sql<{ input: string; fallback: string | null; turnId: number }[]>`select input, fallback, turn_id from scheduled_turn_inputs where source = 'approval' and source_ref = ${row!.id}`;
@@ -127,6 +129,15 @@ describe.skipIf(!INTEGRATION)('vault integration', () => {
     expect(await exec(t.fetch_with_credential, { credential: 'api', url: 'http://api.example.com/x', method: 'GET', purpose: 'p' })).toContain('https');
     const [n] = await sql<{ n: number }[]>`select count(*)::int as n from vault_approvals where owner_id = ${owner}`;
     expect(n!.n).toBe(0);
+  });
+
+  it('front fetch_with_credential: the card remembers the asking call', async () => {
+    const owner = uid();
+    await store.saveCredential({ ownerId: owner, name: 'api', kind: 'token', meta: { domains: ['api.example.com'] }, secret: { value: 'tok_123456' } });
+    const front = toolsFor('front', frontCtx(owner) as any);
+    expect(await exec(front.fetch_with_credential, { credential: 'api', url: 'https://api.example.com/x', method: 'GET', purpose: 'p' })).toMatch(/^Awaiting approval/);
+    const [f] = await sql`select mode, turn_id::int as turn_id, tool_call_id from vault_approvals where owner_id = ${owner} and kind = 'credential_fetch'`;
+    expect(f).toMatchObject({ mode: 'outcome', turnId: 1, toolCallId: 'tc' });
   });
 
   it('an approval outcome turn of the same owner may carry on; other non-user turns may not', async () => {

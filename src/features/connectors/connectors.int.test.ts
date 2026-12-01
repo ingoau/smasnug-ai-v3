@@ -185,11 +185,12 @@ describe.skipIf(!INTEGRATION)('connectors integration', () => {
 
   it('prompt mode posts a card and does not call', async () => {
     const before = srv.calls.length;
-    const t = await tools.loadConnectorTools({ turn, speakerId: owner, taken: [] });
+    const t = await tools.loadConnectorTools({ turn: { ...turn, id: 4242 }, speakerId: owner, taken: [] });
     expect(String(await exec(t.notes__add_note, { text: 'hi' }))).toMatch(/^Awaiting approval/);
     expect(srv.calls.length).toBe(before);
-    const [row] = await sql`select kind, grant_key, status from vault_approvals where owner_id = ${owner} order by created_at desc limit 1`;
-    expect(row).toMatchObject({ kind: 'connector_call', grantKey: 'conn:notes:add.note', status: 'pending' });
+    const [row] = await sql`select kind, grant_key, status, turn_id::int as turn_id, tool_call_id from vault_approvals where owner_id = ${owner} order by created_at desc limit 1`;
+    // The card remembers the asking call: its outcome becomes that call's stored result (get_tool_result).
+    expect(row).toMatchObject({ kind: 'connector_call', grantKey: 'conn:notes:add.note', status: 'pending', turnId: 4242, toolCallId: 'x' });
   });
 
   it('deferred: many tools sit behind find_connector_tools / use_connector, every check intact', async () => {

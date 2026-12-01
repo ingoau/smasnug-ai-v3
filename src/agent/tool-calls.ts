@@ -108,8 +108,10 @@ export async function saveToolCalls(a: {
 
 /**
  * The real result of a turn's tool call that returned a placeholder (awaiting approval, started in the background),
- * written into the call's row, in the transaction that settles it. If the turn hasn't saved its calls yet, an invisible
- * row (tool '') holds it until it does. A failure is logged, never thrown: it must not undo the settling.
+ * written into the call's row, in the transaction that settles it. If the turn is still running (it saves its calls at
+ * its end), an invisible row (tool '') holds it until it does; a finished turn that didn't store the call (past the
+ * reported cap, dropped after a deletion) gets none. `created_at` moves to now: the output is a copy made now (deletion
+ * and retention rules go by it). A failure is logged, never thrown: it must not undo the settling.
  */
 export async function recordLateResult(
   tx: TransactionSql<{}>,
@@ -125,9 +127,15 @@ export async function recordLateResult(
         insert into tool_calls (id, thread_id, channel_id, turn_id, author_id, ephemeral, tool, input, output, is_error, started_at, late_result)
         select ${id}, t.thread_id, split_part(t.thread_id, ':', 1), t.id, t.author_id, t.ephemeral, '', '', ${output}, ${Boolean(o.isError)},
                coalesce(t.started_at, now()), true
-        from turns t where t.id = ${turnId}
-        on conflict (id) do update set output = excluded.output, is_error = excluded.is_error, late_result = true
+        from turns t where t.id = ${turnId} and t.finished_at is null
+        on conflict (id) do update set output = excluded.output, is_error = excluded.is_error, late_result = true, created_at = now()
         where tool_calls.turn_id = excluded.turn_id`,
+    );
+    // A finished turn: only a row it stored.
+    await tx.savepoint(
+      (sp) => sp`
+        update tool_calls set output = ${output}, is_error = ${Boolean(o.isError)}, late_result = true, created_at = now()
+        where id = ${id} and turn_id = ${turnId}`,
     );
   } catch (err) {
     log.warn({ err, turnId, id }, 'recording a late tool result failed');

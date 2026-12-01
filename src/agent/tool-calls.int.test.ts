@@ -26,8 +26,8 @@ describe.skipIf(!INTEGRATION)('tool-call reference (DB)', () => {
     await sql?.end({ timeout: 2 });
   });
 
-  /** A thread with a finished turn by `author`; returns ids. */
-  async function seed(opts: { channel?: string; author?: string; ephemeral?: boolean } = {}) {
+  /** A thread with a finished (or `running`) turn by `author`; returns ids. */
+  async function seed(opts: { channel?: string; author?: string; ephemeral?: boolean; running?: boolean } = {}) {
     const channel = opts.channel ?? `CTC${rand()}`;
     const base = Math.floor(Date.now() / 1000) - 30;
     const threadTs = `${base}.${String(Math.floor(Math.random() * 1e6)).padStart(6, '0')}`;
@@ -36,7 +36,7 @@ describe.skipIf(!INTEGRATION)('tool-call reference (DB)', () => {
     await sql`insert into messages (channel_id, ts, thread_id, user_id, text) values (${channel}, ${threadTs}, ${threadId}, ${opts.author ?? 'U_A'}, 'look this up')`;
     const [t] = await sql<{ id: number }[]>`
       insert into turns (thread_id, author_id, status, ephemeral, finished_at)
-      values (${threadId}, ${opts.author ?? 'U_A'}, 'done', ${opts.ephemeral ?? false}, now()) returning id::int as id`;
+      values (${threadId}, ${opts.author ?? 'U_A'}, ${opts.running ? 'running' : 'done'}, ${opts.ephemeral ?? false}, ${opts.running ? null : sql`now()`}) returning id::int as id`;
     return { channel, threadTs, threadId, turnId: t!.id };
   }
 
@@ -195,7 +195,7 @@ describe.skipIf(!INTEGRATION)('tool-call reference (DB)', () => {
     expect(got).toContain('t3_thread_launch');
 
     // The owner clicked before the turn ended: an invisible row holds it, and the turn's save keeps it.
-    const b = await seed();
+    const b = await seed({ running: true });
     const idb = tc.toolCallRef(b.turnId, 'toolu_b');
     await record(b.turnId, 'toolu_b', 'the real result');
     expect(await tc.findToolCall(b.threadId, 'U_A', null, idb)).toBeNull();
@@ -205,13 +205,22 @@ describe.skipIf(!INTEGRATION)('tool-call reference (DB)', () => {
     expect(rb!.input).toContain('"tool":"x"');
 
     // Scoped like the turn: a private turn's late row stays private; another speaker never sees it.
-    const p = await seed({ ephemeral: true });
+    const p = await seed({ ephemeral: true, running: true });
     const idp = tc.toolCallRef(p.turnId, 'toolu_p');
     await record(p.turnId, 'toolu_p', 'private result');
     await save(p, [{ id: idp, tool: 'use_connector', input: {}, output: placeholder }], { ephemeral: true });
     expect(await tc.findToolCall(p.threadId, 'U_A', null, idp)).toBeNull();
     expect(await tc.findToolCall(p.threadId, 'U_A', 'U_A', idp)).toMatchObject({ output: 'private result' });
     expect(await tc.findToolCall(p.threadId, 'U_B', 'U_B', idp)).toBeNull();
+
+    // A finished turn that never stored the call (e.g. past the reported cap): no orphan row.
+    await record(a.turnId, 'toolu_unstored', 'orphan');
+    expect(await sql`select id from tool_calls where id = ${tc.toolCallRef(a.turnId, 'toolu_unstored')}`).toHaveLength(0);
+    // The late write moves created_at (deletion / retention go by it).
+    await sql`update tool_calls set created_at = now() - interval '1 hour' where id = ${ida}`;
+    await record(a.turnId, 'toolu_a', 'again');
+    const [moved] = await sql<{ createdAt: Date }[]>`select created_at from tool_calls where id = ${ida}`;
+    expect(Date.now() - moved!.createdAt.getTime()).toBeLessThan(60_000);
 
     // Nothing to link (wait mode, no turn) or a turn that's gone: a no-op, never a throw.
     await sql.begin((tx) => tc.recordLateResult(tx, { turnId: null, callId: 'x', output: 'y' }));
