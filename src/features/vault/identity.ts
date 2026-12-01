@@ -4,8 +4,9 @@
  * person who steered a subagent. Reminders, watches and synthesis turns get nothing; an outcome turn gets the vault
  * only when it reports one of its own author's vault approvals (so the agent can carry on after "Add it").
  *
- * Subagents: only while every trigger came from the owner on a user turn (subagents.vault_trusted, set at spawn on the
- * owner's own user turn, cleared for good when anyone else, or any non-user turn, steers or resumes it). child.ts
+ * Subagents: only while every trigger came from the owner on their own turn (isOwnerTurn: a user turn, or the outcome
+ * of their own vault approval; subagents.vault_trusted, set at spawn, cleared for good when anyone else, or any other
+ * turn, steers or resumes it). child.ts
  * passes it in as a mutable VaultTrust under VAULT_TRUST_EXTRA and clears it as soon as such a steer is read.
  */
 import type { ToolContext } from '../../core/tools.js';
@@ -37,9 +38,17 @@ export function vaultIdentity(ctx: ToolContext): Identity {
   if (ctx.role !== 'front') return { ok: false, reason: 'Not available here.' };
   const s = ctx.extras.agentTurn as FrontTurnState | undefined;
   if (!s) return { ok: false, reason: 'Not available here.' };
-  if (s.turn.kind !== 'user' && !ownApprovalOutcome(s)) return { ok: false, reason: "Credentials can only be used in a turn started by their owner's own message." };
+  if (!isOwnerTurn(s)) return { ok: false, reason: "Credentials can only be used in a turn started by their owner's own message." };
   if (!s.turn.authorId || s.turn.authorId !== ctx.speakerId) return { ok: false, reason: 'Credentials belong to the person you are answering; none is available.' };
   return { ok: true, ownerId: s.turn.authorId, role: 'front' };
+}
+
+/**
+ * The turn is its author's own: a user turn (their message), or the outcome turn of a vault approval they themself
+ * decided (so the agent can carry on after "Add it" / "Allow", in the front turn and in subagents it starts or steers).
+ */
+export function isOwnerTurn(s: FrontTurnState): boolean {
+  return s.turn.kind === 'user' || ownApprovalOutcome(s);
 }
 
 /** A scheduled turn reporting a vault approval (source 'approval') whose owner is this turn's author. */

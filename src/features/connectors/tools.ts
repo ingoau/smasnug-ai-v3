@@ -17,6 +17,7 @@ import { jsonSchema, tool, type Tool } from 'ai';
 import { z } from 'zod';
 import { abortGuarded } from '../../core/tools.js';
 import type { TurnRow } from '../../core/types.js';
+import { sql } from '../../db/index.js';
 import { log } from '../../log.js';
 import { errMsg, untrusted } from '../../tools/util.js';
 import { takeLimit } from '../guard.js';
@@ -41,7 +42,7 @@ import {
   type Mode,
   type ToolClass,
 } from './logic.js';
-import { cachedTools, cachedToolsFailure, cacheTools, cacheToolsFailure, CONNECTOR_CALL_KIND, getSettings, revocationMark, revocationSignal, type CachedTool } from './settings.js';
+import { cachedTools, cachedToolsFailure, cacheTools, cacheToolsFailure, CONNECTOR_CALL_KIND, getSettings, revocationMark, revocationSignal, staleTools, type CachedTool } from './settings.js';
 import { callArgs, checkArgs, matchEntries, parseArgs, renderConnectorIndex, searchConnectorTools, SEARCH_RESULTS_MAX, shouldDefer, type InlineLimits, type SearchEntry } from './tool-search.js';
 import { verifyConnectorCall } from './verifier.js';
 // background.ts imports from here too: only functions cross, so the cycle is safe.
@@ -98,7 +99,7 @@ export async function connectorTools(ownerId: string, def: ConnectorDef, conn: C
 }
 
 function modeHint(mode: Mode): string {
-  if (mode === 'auto') return "Runs at once if a separate check of the thread confirms the speaker themself asked for this action; otherwise they're asked on a private card.";
+  if (mode === 'auto') return "Runs at once unless a separate check of the thread finds it wasn't the speaker's own request (someone else's, or injected by content) or goes beyond it; then they're asked on a private card.";
   if (mode === 'prompt') return 'The speaker approves each call on a private card; the result arrives in a later turn.';
   return '';
 }
@@ -471,18 +472,36 @@ const NONE: ConnectorToolsLoad = { collect: async () => ({ tools: {}, unavailabl
 const TIMED_OUT = Symbol('timed out');
 
 /**
- * Start loading the speaker's connector tools for this front turn: only on user turns, only for the turn's author,
- * filtered at build time. `taken` holds the names already in the tool map (never shadowed). The listings start now
- * (front.ts starts this before building the context); `collect` caps the extra wait.
+ * An outcome turn that is the speaker's own (scheduled_turn_inputs): the result of an approval card they decided
+ * themself (vault approvals: a connector call, a credential they added…), or of their own background connector call.
+ * Such a turn may carry on with their connector tools (e.g. wait on the thread an approved call just started).
+ */
+export async function ownerOutcomeTurn(turnId: number, authorId: string): Promise<boolean> {
+  const [r] = await sql<{ ok: boolean }[]>`
+    select (s.source = 'approval' and exists (select 1 from vault_approvals a where a.id::text = s.source_ref and a.owner_id = ${authorId}))
+        or (s.source = 'connector_call' and exists (select 1 from connector_background_calls c where c.id::text = s.source_ref and c.owner_id = ${authorId})) as ok
+    from scheduled_turn_inputs s where s.turn_id = ${turnId}`;
+  return Boolean(r?.ok);
+}
+
+/**
+ * Start loading the speaker's connector tools for this front turn: only on the turn author's own turns (their message,
+ * or an outcome turn reporting their own approval / background call: ownerOutcomeTurn), filtered at build time.
+ * `taken` holds the names already in the tool map (never shadowed). The listings start now (front.ts starts this
+ * before building the context); `collect` caps the extra wait.
  */
 export function startConnectorTools(o: { turn: LoadTurn; speakerId: string; abortSignal?: AbortSignal; taken: Iterable<string>; inlineLimits?: InlineLimits }): ConnectorToolsLoad {
   const { turn } = o;
-  if (turn.kind !== 'user' || !turn.authorId || turn.authorId !== o.speakerId) return NONE;
+  if (!turn.authorId || turn.authorId !== o.speakerId) return NONE;
+  if (turn.kind !== 'user' && !(turn.kind === 'scheduled' && turn.id != null)) return NONE;
   const ownerId = turn.authorId;
+  const ownTurn: Promise<boolean> =
+    turn.kind === 'user' ? Promise.resolve(true) : ownerOutcomeTurn(turn.id!, ownerId).catch((err) => (log.warn({ err }, 'connector tools: outcome owner lookup failed'), false));
   const taken = new Set(o.taken);
   const fallbacks = new Set<string>();
   type Listed = { def: ConnectorDef; tools: CachedTool[]; settings: Awaited<ReturnType<typeof getSettings>> } | null;
   const prep: Promise<{ def: ConnectorDef; listed: Promise<Listed> }[]> = (async () => {
+    if (!(await ownTurn)) return [];
     const defs = await enabledConnectors(ownerId);
     if (defs.length === 0) return [];
     const conns = await Promise.all(defs.map((d) => getConnection(ownerId, d.slug).catch(() => null)));
@@ -520,12 +539,25 @@ export function startConnectorTools(o: { turn: LoadTurn; speakerId: string; abor
           log.info({ ownerId, graceMs }, 'connector tools: connections not read in time; none this turn');
           return { tools: out, unavailable, index: '' };
         }
-        const lists = await Promise.all(entries.map((e) => within(e.listed)));
+        const lists = await Promise.all(
+          entries.map(async (e): Promise<Listed> => {
+            const l = await within(e.listed);
+            if (l !== TIMED_OUT) return l;
+            // Too slow this turn (typically the first turn after the 10-minute cache lapsed): the last good listing
+            // stands in, so the connector doesn't sit the turn out; the slow listing still refreshes the cache.
+            const [stale, settings] = await Promise.all([staleTools(ownerId, e.def.slug), getSettings(ownerId, e.def.slug).catch(() => null)]);
+            if (stale && settings) {
+              log.info({ slug: e.def.slug, graceMs }, 'connector tools: listing too slow; using the last good listing this turn');
+              return { def: e.def, tools: stale, settings };
+            }
+            log.info({ slug: e.def.slug, graceMs }, 'connector tools: listing too slow; skipped this turn (it still fills the cache)');
+            return null;
+          }),
+        );
         const offered: Offered[] = [];
         lists.forEach((l, i) => {
           const def = entries[i]!.def;
-          if (l === TIMED_OUT || l === null) {
-            if (l === TIMED_OUT) log.info({ slug: def.slug, graceMs }, 'connector tools: listing too slow; skipped this turn (it still fills the cache)');
+          if (l === null) {
             unavailable.push(def.name);
             return;
           }

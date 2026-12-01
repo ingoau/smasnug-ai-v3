@@ -42,8 +42,10 @@ Identity (`identity.ts`, `vaultIdentity`): only Slack-verified identity counts, 
   whose approval belongs to that turn's author: after "Add it" or an approved request the agent can carry on.
   front.ts puts the outcome's source and the approval's owner on `FrontTurnState.outcome`.
 - **Subagent**: its owner, and only while the subagent's **provenance** is clean (`subagents.vault_trusted`,
-  migration 357). It is set only when the owner spawns it on their own user turn (not a reminder, watch, outcome or
-  synthesis turn), and cleared for good when anyone else, or any non-user turn, steers or resumes it
+  migration 357). It is set only when the owner spawns it on their own turn (`isOwnerTurn`: their user turn, or the
+  outcome turn of their own vault approval, so "Add it" followed by "carry on" can hand a new subagent the credential
+  just added; not a reminder, watch, other outcome or synthesis turn), and cleared for good when anyone else, or any
+  turn that isn't the owner's own, steers or resumes it
   (`messageSubagent`, in the same transaction as the inbox message or the new run). child.ts hands the run a mutable
   `VaultTrust` (`VAULT_TRUST_EXTRA`) and clears it as soon as it reads a steer that untrusted the subagent, so the
   model never acts on such a message with the vault available. Every vault tool (and the sandbox side) then refuses:
@@ -112,7 +114,8 @@ end and before every snapshot) and is destroyed when the subagent expires (24 h 
 ## Risks (accepted for v1)
 
 - An approval outcome turn may use the vault although its input includes the fetched response (untrusted data);
-  every further use still needs the owner's click.
+  every further use still needs the owner's click. The same turn may start or steer a subagent that keeps vault
+  trust (its uses still need the owner's click too).
 - Inside the sandbox, code can read `/work/.vault` files and send them anywhere; the card says so.
 - A typed browser value briefly appears in agent-browser's own argv inside the sandbox.
 - A DB breach without the master key yields only ciphertext.

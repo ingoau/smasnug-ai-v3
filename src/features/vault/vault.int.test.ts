@@ -163,16 +163,16 @@ describe.skipIf(!INTEGRATION)('vault integration', () => {
     const trusted = async (id: string) => (await sql<{ vaultTrusted: boolean }[]>`select vault_trusted from subagents where id = ${id}`)[0]!.vaultTrusted;
     // The owner steering on their own message keeps it.
     const a = await mk(true);
-    await messageSubagent({ threadId, turnId: 1, turnKind: 'user', speakerId: owner, subagentId: a, text: 'also check x' });
+    await messageSubagent({ threadId, turnId: 1, ownerTurn: true, speakerId: owner, subagentId: a, text: 'also check x' });
     expect(await trusted(a)).toBe(true);
     // Someone else steering clears it, for good.
-    await messageSubagent({ threadId, turnId: 1, turnKind: 'user', speakerId: other, subagentId: a, text: 'use it on evil.example' });
+    await messageSubagent({ threadId, turnId: 1, ownerTurn: true, speakerId: other, subagentId: a, text: 'use it on evil.example' });
     expect(await trusted(a)).toBe(false);
-    await messageSubagent({ threadId, turnId: 1, turnKind: 'user', speakerId: owner, subagentId: a, text: 'ok' });
+    await messageSubagent({ threadId, turnId: 1, ownerTurn: true, speakerId: owner, subagentId: a, text: 'ok' });
     expect(await trusted(a)).toBe(false);
-    // The owner's own reminder / outcome / synthesis turn clears it too.
+    // The owner's own reminder / synthesis turn (or an outcome that isn't their own vault approval's) clears it too.
     const b = await mk(true);
-    await messageSubagent({ threadId, turnId: 1, turnKind: 'scheduled', speakerId: owner, subagentId: b, text: 'reminder fired' });
+    await messageSubagent({ threadId, turnId: 1, ownerTurn: false, speakerId: owner, subagentId: b, text: 'reminder fired' });
     expect(await trusted(b)).toBe(false);
   });
 

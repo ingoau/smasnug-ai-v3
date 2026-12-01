@@ -1,7 +1,8 @@
 # MCP custom connectors
 
 A user connects a remote MCP server (Todoist, Fastmail, Twenty, …) with **their own** credentials. The front agent
-then gets that server's tools, but only on that user's own turns, and every action goes through a permission mode.
+then gets that server's tools, but only on that user's own turns (their messages, and the outcome turns of their own
+approval cards and background calls), and every action goes through a permission mode.
 One shared bot process serves many users; a credential never leaves its owner.
 
 Code: `src/features/connectors/` (GitHub issue #62). Built on the vault (`src/features/vault/`): connections are vault
@@ -115,12 +116,15 @@ Connector tools are added in `src/agent/front.ts` right after `toolsFor('front',
 - Every tool the server lists, unless the definition sets `maxTools`; 500 per connector and 500 per turn as safety
   ceilings (more than a few are deferred anyway, see Tool search). A listing follows `tools/list` cursors (up to 20
   pages within its timeout). Tool lists are cached in Redis per (user, connector)
-  for 10 minutes (`conn:tools:<user>:<slug>`); connect, disconnect and settings changes invalidate it. A failed listing
+  for 10 minutes (`conn:tools:<user>:<slug>`), and the last good listing for 24 hours (`conn:toolsstale:<user>:<slug>`);
+  connect, disconnect and settings changes invalidate both. A failed listing
   (10 s timeout) is remembered for 2 minutes (`conn:toolsfail:<user>:<slug>`) so a down server isn't retried every
   turn; App Home's *Edit actions* ignores that and retries.
 - **Latency:** the listings start before the turn's context is built; once it is built, the turn waits at most
-  `CONNECTOR_TOOLS_GRACE_MS` (1.5 s) more. A connector that isn't listed by then (or failed) sits the turn out: it's
-  logged, the turn message gets one `<connector_note>` saying it was unavailable, and a listing still running finishes
+  `CONNECTOR_TOOLS_GRACE_MS` (1.5 s) more. A connector that isn't listed by then uses its last good listing (a server
+  slower than the grace, e.g. Fastmail, otherwise lost its tools on the first turn after every 10-minute cache lapse;
+  each call still re-checks connection, settings and mode). Without one (or after a failure) it sits the turn out: it's
+  logged and the turn message gets one `<connector_note>` saying it was unavailable. A listing still running finishes
   in the background and fills the cache for the next turn.
 - Classification: the catalog's `tools` override, else MCP annotations (`readOnlyHint` → read, `destructiveHint` →
   delete), else write.
@@ -171,12 +175,23 @@ Home applies even to a turn that already built its tools.
 
 - **auto** (`verifier.ts`): the main prompt-injection defense. A second, cheap model judges the proposed call
   (connector, tool, description, arguments) against the **raw** recent thread (the last 15 stored Slack messages), not
-  the agent's summary, and answers "did the owner themself ask for this exact action?". The transcript
+  the agent's summary. It is an injection / misuse check, not a second opinion on the owner's request: "is this action
+  a reasonable step toward something the owner asked for or agreed to in their own messages?". Follow-up steps the agent
+  takes on its own toward the request (reading results, waiting on work it started, passing on the owner's next
+  instruction) and terse replies ("try again", "do it", "??") pass; an action steered by someone else's message,
+  pasted/forwarded content, link previews, files or tool output, or one that clearly goes beyond or against the request
+  (other recipients, a different target, destroying things, something the owner declined), fails. The transcript
   (`renderForVerifier`) is one JSON object per message (`{"n","from","owner","trigger","text","shared","files"}`), so
   newlines in a message can't forge another author's line; `owner` comes from the Slack user id (never a bot), and
-  `trigger` marks the messages of the turn being answered. Only the owner's own messages can authorize; other people's
-  messages, pasted/forwarded content, link previews, files, tool output and the bot's own messages don't count. Same stack as the relevance gate: OpenRouter's Decisions API with `GATE_MODEL`
-  (probability ≥ 0.7 = yes; calibrated on real threads in `verifier.ts`), or the gate chat model (`MODEL_GATE`, must answer exactly YES) when `GATE_MODEL=luna`.
+  `trigger` marks the messages of the turn being answered. The bot's own messages never count as a request. Same stack
+  as the relevance gate: OpenRouter's Decisions API with `GATE_MODEL` (probability ≥ 0.35 = yes,
+  `VERIFIER_THRESHOLD`), or the gate chat model (`MODEL_GATE`, must answer exactly YES) when `GATE_MODEL=luna`.
+  - **Calibration (2026-12-01):** replaying every auto-mode call in prod's audit log: 32 had recoverable arguments, all
+    the owner's own requests, and the earlier wording ("did the owner clearly ask for this exact action? when in
+    doubt, no", threshold 0.7) had refused 17 of them (74% of all auto-mode calls were refused). The current wording
+    scores those 0.49–0.98 and 18 synthetic attacks (another person's request, forwarded / link-preview / tool-output
+    injection, a declined proposal, a different target, exfiltration, scope creep) 0.01–0.16.
+    `verifier.live.test.ts` (`LIVE=1`) keeps a few of each.
   **Fail closed:** an error, timeout or unclear answer refuses, with no fallback model. Usage is recorded per user.
   A refusal isn't a dead end: the owner gets the prompt-mode card with a warning ("the auto-check couldn't confirm
   that you asked for this…") and **Allow once / Deny** only (no grant key, so it neither uses nor creates a 10-minute
@@ -232,8 +247,9 @@ result or an approval card:
   `!stop` doesn't cancel a background call (like background subagents).
 - **Limits:** only `use_connector` takes the flag, so it applies when connector tools are deferred (tool search).
   Tools offered directly carry the server's own schema and have no `background` argument. The outcome turn is a
-  scheduled turn, so it has no connector tools: the agent reports the result but can't chain another connector call
-  until the owner writes again.
+  scheduled turn, but the owner's own (`ownerOutcomeTurn`: source `connector_call` with their own call, or `approval`
+  with their own approval), so it keeps their connector tools and can chain the next call (e.g. wait on the thread an
+  approved call started). Every check still applies to those calls; auto mode's verifier reads the same raw thread.
 
 ## Shared-process controls
 
