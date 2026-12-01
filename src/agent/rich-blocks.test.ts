@@ -139,6 +139,14 @@ describe('response time footer', () => {
     expect(hasExtras({ items: [] })).toBe(false);
     expect(footerBlock(back, 'card_1_')).toEqual([{ type: 'context', block_id: 'card_1_reply_footer', elements: [{ type: 'mrkdwn', text: 'Responded in 3.0s' }] }]);
   });
+
+  it('shows "Edited" just left of the response time once the message was edited', async () => {
+    const { footerBlock } = await import('./rich-blocks.js');
+    const back = parseExtras(serializeExtras({ items: [], footer: 'Responded in 3.0s', edited: true }));
+    expect(back).toEqual({ items: [], footer: 'Responded in 3.0s', edited: true });
+    expect(footerBlock(back)[0]!.elements[0]!.text).toBe('Edited · Responded in 3.0s');
+    expect(footerBlock({ items: [], edited: true })).toEqual([]);
+  });
 });
 
 describe('mrkdwn', () => {
