@@ -154,6 +154,12 @@ export async function messageSubagent(opts: {
    * subagent's vault trust.
    */
   ownerTurn?: boolean;
+  /**
+   * The calling turn is a user turn (the owner's message). An owner turn that isn't (their approved card's outcome,
+   * whose input carries untrusted tool output) keeps the subagent's trust but drops its "Allow for 10 min" grants, so
+   * every further credential use needs a fresh click.
+   */
+  userTurn?: boolean;
   speakerId: string;
   subagentId: string;
   text: string;
@@ -175,6 +181,8 @@ export async function messageSubagent(opts: {
     // the run never reads the message while still trusted.
     if ((sa.status === 'running' || sa.status === 'idle') && sa.vaultTrusted && (!opts.ownerTurn || opts.speakerId !== sa.ownerId))
       await tx`update subagents set vault_trusted = false where id = ${sa.id}`;
+    else if (sa.vaultTrusted && !opts.userTurn && (sa.status === 'running' || sa.status === 'idle'))
+      await tx`delete from vault_grants where owner_id = ${sa.ownerId} and grant_key like ${`sa:${sa.id}:%`}`;
     if (sa.status === 'running') {
       await tx`insert into subagent_inbox (subagent_id, text) values (${sa.id}, ${opts.text})`;
       const note = oneLine(opts.note || deriveSteerNote(opts.text), 80);

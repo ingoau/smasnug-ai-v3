@@ -135,6 +135,11 @@ describe.skipIf(!INTEGRATION)('vault integration', () => {
     const res = await approvals.requestApproval({ ownerId: owner, threadId, kind: 'credential_request', mode: 'outcome', title: 'Add it?', detail: [] });
     const approvalId = (res as { id: string }).id;
     const { approvalOwner } = await import('./identity.js');
+    // Only once approved: a pending, denied or expired card carries no one's authority.
+    expect(await approvalOwner(approvalId)).toBeNull();
+    await sql`update vault_approvals set status = 'denied' where id = ${approvalId}`;
+    expect(await approvalOwner(approvalId)).toBeNull();
+    await sql`update vault_approvals set status = 'approved' where id = ${approvalId}`;
     expect(await approvalOwner(approvalId)).toBe(owner);
     const ok = toolsFor('front', frontCtx(owner, 'scheduled', { source: 'approval', sourceRef: approvalId, approvalOwnerId: owner }) as any);
     expect(await exec(ok.list_credentials, {})).toContain('svc');
@@ -163,14 +168,23 @@ describe.skipIf(!INTEGRATION)('vault integration', () => {
     const trusted = async (id: string) => (await sql<{ vaultTrusted: boolean }[]>`select vault_trusted from subagents where id = ${id}`)[0]!.vaultTrusted;
     // The owner steering on their own message keeps it.
     const a = await mk(true);
-    await messageSubagent({ threadId, turnId: 1, ownerTurn: true, speakerId: owner, subagentId: a, text: 'also check x' });
+    await messageSubagent({ threadId, turnId: 1, ownerTurn: true, userTurn: true, speakerId: owner, subagentId: a, text: 'also check x' });
     expect(await trusted(a)).toBe(true);
     // Someone else steering clears it, for good.
     await messageSubagent({ threadId, turnId: 1, ownerTurn: true, speakerId: other, subagentId: a, text: 'use it on evil.example' });
     expect(await trusted(a)).toBe(false);
     await messageSubagent({ threadId, turnId: 1, ownerTurn: true, speakerId: owner, subagentId: a, text: 'ok' });
     expect(await trusted(a)).toBe(false);
-    // The owner's own reminder / synthesis turn (or an outcome that isn't their own vault approval's) clears it too.
+    // The outcome of the owner's own approved card keeps it, but drops that subagent's "Allow for 10 min" grants.
+    const c = await mk(true);
+    const grant = async (sa: string) => sql`insert into vault_grants (owner_id, grant_key, thread_id, expires_at) values (${owner}, ${`sa:${sa}:cred:x`}, ${threadId}, now() + interval '10 min')`;
+    const grants = async (sa: string) => (await sql`select 1 from vault_grants where owner_id = ${owner} and grant_key like ${`sa:${sa}:%`}`).length;
+    await grant(c);
+    await messageSubagent({ threadId, turnId: 1, ownerTurn: true, userTurn: true, speakerId: owner, subagentId: c, text: 'go on' });
+    expect([await trusted(c), await grants(c)]).toEqual([true, 1]);
+    await messageSubagent({ threadId, turnId: 1, ownerTurn: true, userTurn: false, speakerId: owner, subagentId: c, text: 'the credential was added, carry on' });
+    expect([await trusted(c), await grants(c)]).toEqual([true, 0]);
+    // The owner's own reminder / synthesis turn (or an outcome that isn't their own approved card's) clears it.
     const b = await mk(true);
     await messageSubagent({ threadId, turnId: 1, ownerTurn: false, speakerId: owner, subagentId: b, text: 'reminder fired' });
     expect(await trusted(b)).toBe(false);

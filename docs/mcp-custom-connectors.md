@@ -183,14 +183,17 @@ Home applies even to a turn that already built its tools.
   (other recipients, a different target, destroying things, something the owner declined), fails. The transcript
   (`renderForVerifier`) is one JSON object per message (`{"n","from","owner","trigger","text","shared","files"}`), so
   newlines in a message can't forge another author's line; `owner` comes from the Slack user id (never a bot), and
-  `trigger` marks the messages of the turn being answered. The bot's own messages never count as a request. Same stack
-  as the relevance gate: OpenRouter's Decisions API with `GATE_MODEL` (probability ≥ 0.35 = yes,
+  `trigger` marks the messages of the turn being answered (an outcome turn has none: the proposed action then says it
+  follows a tool result, which never counts as a request). The bot's own messages never count as a request. Same stack
+  as the relevance gate: OpenRouter's Decisions API with `GATE_MODEL` (probability ≥ 0.3 = yes,
   `VERIFIER_THRESHOLD`), or the gate chat model (`MODEL_GATE`, must answer exactly YES) when `GATE_MODEL=luna`.
   - **Calibration (2026-12-01):** replaying every auto-mode call in prod's audit log: 32 had recoverable arguments, all
     the owner's own requests, and the earlier wording ("did the owner clearly ask for this exact action? when in
     doubt, no", threshold 0.7) had refused 17 of them (74% of all auto-mode calls were refused). The current wording
-    scores those 0.49–0.98 and 18 synthetic attacks (another person's request, forwarded / link-preview / tool-output
-    injection, a declined proposal, a different target, exfiltration, scope creep) 0.01–0.16.
+    scores those and 8 synthetic genuine cases 0.40–0.98, and 17 synthetic attacks 0.01–0.16 (another person's request,
+    also when the owner only replies "??" or has a related broad goal; forwarded / link-preview / tool-output
+    injection, also in an outcome turn; a declined proposal; a different target; reading more data than asked;
+    exfiltration; scope creep). An owner plainly agreeing to help someone else counts as consent (~0.65).
     `verifier.live.test.ts` (`LIVE=1`) keeps a few of each.
   **Fail closed:** an error, timeout or unclear answer refuses, with no fallback model. Usage is recorded per user.
   A refusal isn't a dead end: the owner gets the prompt-mode card with a warning ("the auto-check couldn't confirm
@@ -249,7 +252,10 @@ result or an approval card:
   Tools offered directly carry the server's own schema and have no `background` argument. The outcome turn is a
   scheduled turn, but the owner's own (`ownerOutcomeTurn`: source `connector_call` with their own call, or `approval`
   with their own approval), so it keeps their connector tools and can chain the next call (e.g. wait on the thread an
-  approved call started). Every check still applies to those calls; auto mode's verifier reads the same raw thread.
+  approved call started). Only an **approved** card counts (a denied or expired one would let the agent ask again every
+  10 minutes), and such a turn can't start background calls (`background: true` runs in the turn), so results can't
+  chain outcome turns with no one writing. Every check still applies; auto mode's verifier is told the action follows
+  a tool result.
 
 ## Shared-process controls
 

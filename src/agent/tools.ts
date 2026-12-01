@@ -293,7 +293,7 @@ registerTool({
         // A private turn never steers or resumes a public subagent: its card, results and summary are public.
         if (privateViewer(ctx) && (await isPublicSubagent(s.threadId, id)))
           throw new ToolError(`${id} is a public subagent of this thread, so a private answer can't message it (its results would show in the thread). Start a new one with spawn_subagent (seed_from: "${id}" gives it that one's summary).`);
-        const r = await messageSubagent({ threadId: s.threadId, turnId: s.turn.id, ownerTurn: isOwnerTurn(s), speakerId: s.turn.authorId, subagentId: id, text, note });
+        const r = await messageSubagent({ threadId: s.threadId, turnId: s.turn.id, ownerTurn: isOwnerTurn(s), userTurn: s.turn.kind === 'user', speakerId: s.turn.authorId, subagentId: id, text, note });
         if (r.mode === 'resumed') {
           s.cardId = r.cardId;
           s.delegated = true;

@@ -45,7 +45,8 @@ export function vaultIdentity(ctx: ToolContext): Identity {
 
 /**
  * The turn is its author's own: a user turn (their message), or the outcome turn of a vault approval they themself
- * decided (so the agent can carry on after "Add it" / "Allow", in the front turn and in subagents it starts or steers).
+ * approved (so the agent can carry on after "Add it" / "Allow", in the front turn and in subagents it starts or
+ * steers; approvalOwner is null unless the card was approved).
  */
 export function isOwnerTurn(s: FrontTurnState): boolean {
   return s.turn.kind === 'user' || ownApprovalOutcome(s);
@@ -56,10 +57,13 @@ function ownApprovalOutcome(s: FrontTurnState): boolean {
   return s.turn.kind === 'scheduled' && s.outcome?.source === 'approval' && Boolean(s.outcome.approvalOwnerId) && s.outcome.approvalOwnerId === s.turn.authorId;
 }
 
-/** The owner of the vault approval an outcome turn reports (front.ts sets FrontTurnState.outcome with it). */
+/**
+ * The owner of the vault approval an outcome turn reports, only if they approved it (front.ts sets
+ * FrontTurnState.outcome with it): a denied, expired or interrupted card carries no one's authority.
+ */
 export async function approvalOwner(approvalId: string | null): Promise<string | null> {
   if (!approvalId || !/^[0-9a-f-]{36}$/i.test(approvalId)) return null;
-  const [r] = await sql<{ ownerId: string }[]>`select owner_id from vault_approvals where id = ${approvalId}`;
+  const [r] = await sql<{ ownerId: string }[]>`select owner_id from vault_approvals where id = ${approvalId} and status = 'approved'`;
   return r?.ownerId ?? null;
 }
 

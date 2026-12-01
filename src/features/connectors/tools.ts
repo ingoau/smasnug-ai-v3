@@ -71,6 +71,8 @@ export async function connectorTools(ownerId: string, def: ConnectorDef, conn: C
     const failed = await cachedToolsFailure(ownerId, def.slug);
     if (failed) throw new ConnectorError(failed);
   }
+  // A disconnect / reconnect / privacy withdrawal while listing must not re-cache the old connection's list.
+  const mark = await revocationMark(ownerId, def.slug).catch(() => null);
   let raw: Awaited<ReturnType<typeof listServerTools>>;
   try {
     raw = await listServerTools(def, conn, signal);
@@ -94,7 +96,7 @@ export async function connectorTools(ownerId: string, def: ConnectorDef, conn: C
     });
     if (list.length >= CONNECTOR_TOOLS_MAX) break;
   }
-  await cacheTools(ownerId, def.slug, list);
+  if (mark !== null && (await revocationMark(ownerId, def.slug).catch(() => null)) === mark) await cacheTools(ownerId, def.slug, list);
   return list;
 }
 
@@ -261,6 +263,11 @@ function buildTool(o: {
   cls: ToolClass;
   mode: Mode;
   privateTurn: boolean;
+  /**
+   * An outcome turn (not the owner's new message): background calls run in the turn instead, and auto mode's check is
+   * told the action follows a tool result.
+   */
+  outcomeTurn: boolean;
   /** Tools (`<slug>:<tool>`) that already fell back to a card this turn (shared by the turn's tools). */
   fallbacks: Set<string>;
 }): { tool: Tool; run: RunConnector } {
@@ -289,11 +296,13 @@ function buildTool(o: {
         if (!background) return runConnectorCall(spec, m, options?.abortSignal);
         // The outcome turn wouldn't be private: in a !p answer, run it in the turn.
         if (o.privateTurn) return `(Ran in this turn, not in the background: a background result can't stay private in a !p answer.)\n${await runConnectorCall(spec, m, options?.abortSignal)}`;
+        // An outcome turn starting another background call could chain outcome turns forever with no one writing.
+        if (o.outcomeTurn) return `(Ran in this turn, not in the background: this turn already reports a result, and background calls can't chain.)\n${await runConnectorCall(spec, m, options?.abortSignal)}`;
         return startBackgroundCall({ spec, mode: m, generation: connectionGeneration(conn), turnId: o.turnId, toolCallId: options?.toolCallId });
       };
       try {
         if (mode === 'auto') {
-          const v = await verifyConnectorCall({ ownerId, threadId, triggerTs: o.triggerTs, connectorName: def.name, toolName: t.name, toolDescription: t.description ?? '', args });
+          const v = await verifyConnectorCall({ ownerId, threadId, triggerTs: o.triggerTs, followsToolResult: o.outcomeTurn, connectorName: def.name, toolName: t.name, toolDescription: t.description ?? '', args });
           if (!v.approved) {
             // Ask the owner instead (a warning card), unless there's nowhere to ask (!p) or this tool already did this turn.
             const key = `${def.slug}:${t.name}`;
@@ -472,13 +481,15 @@ const NONE: ConnectorToolsLoad = { collect: async () => ({ tools: {}, unavailabl
 const TIMED_OUT = Symbol('timed out');
 
 /**
- * An outcome turn that is the speaker's own (scheduled_turn_inputs): the result of an approval card they decided
- * themself (vault approvals: a connector call, a credential they added…), or of their own background connector call.
- * Such a turn may carry on with their connector tools (e.g. wait on the thread an approved call just started).
+ * An outcome turn that is the speaker's own (scheduled_turn_inputs): the result of an approval card they approved
+ * themself (vault approvals: a connector call, a credential they added…; never a denied or expired card, which would
+ * let the agent just ask again every 10 minutes), or of their own background connector call. Such a turn may carry on
+ * with their connector tools (e.g. wait on the thread an approved call just started). It can't start background
+ * calls (buildTool's outcomeTurn), so a chain of background results can't keep itself going.
  */
 export async function ownerOutcomeTurn(turnId: number, authorId: string): Promise<boolean> {
   const [r] = await sql<{ ok: boolean }[]>`
-    select (s.source = 'approval' and exists (select 1 from vault_approvals a where a.id::text = s.source_ref and a.owner_id = ${authorId}))
+    select (s.source = 'approval' and exists (select 1 from vault_approvals a where a.id::text = s.source_ref and a.owner_id = ${authorId} and a.status = 'approved'))
         or (s.source = 'connector_call' and exists (select 1 from connector_background_calls c where c.id::text = s.source_ref and c.owner_id = ${authorId})) as ok
     from scheduled_turn_inputs s where s.turn_id = ${turnId}`;
   return Boolean(r?.ok);
@@ -571,7 +582,7 @@ export function startConnectorTools(o: { turn: LoadTurn; speakerId: string; abor
             if (mode === 'prompt' && turn.ephemeral) continue;
             const name = connectorToolName(l.def.slug, t.name, taken);
             const description = toolDescription(l.def, ownerId, t, cls, mode);
-            const b = buildTool({ ownerId, threadId: turn.threadId, turnId: turn.id, triggerTs: turn.messageTs, def: l.def, t, cls, mode, privateTurn: Boolean(turn.ephemeral), fallbacks });
+            const b = buildTool({ ownerId, threadId: turn.threadId, turnId: turn.id, triggerTs: turn.messageTs, def: l.def, t, cls, mode, privateTurn: Boolean(turn.ephemeral), outcomeTurn: turn.kind !== 'user', fallbacks });
             const built = abortGuarded(b.tool, o.abortSignal);
             offered.push({
               name,

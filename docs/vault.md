@@ -39,7 +39,8 @@ Identity (`identity.ts`, `vaultIdentity`): only Slack-verified identity counts, 
 
 - **Front agent**: the author of a **user** turn. Reminders, watches and synthesis turns get nothing. The one
   non-user exception is an **approval outcome turn** (a scheduled turn whose stored input has source `approval`)
-  whose approval belongs to that turn's author: after "Add it" or an approved request the agent can carry on.
+  whose approval belongs to that turn's author and was approved: after "Add it" or an approved request the agent can
+  carry on.
   front.ts puts the outcome's source and the approval's owner on `FrontTurnState.outcome`.
 - **Subagent**: its owner, and only while the subagent's **provenance** is clean (`subagents.vault_trusted`,
   migration 357). It is set only when the owner spawns it on their own turn (`isOwnerTurn`: their user turn, or the
@@ -114,8 +115,9 @@ end and before every snapshot) and is destroyed when the subagent expires (24 h 
 ## Risks (accepted for v1)
 
 - An approval outcome turn may use the vault although its input includes the fetched response (untrusted data);
-  every further use still needs the owner's click. The same turn may start or steer a subagent that keeps vault
-  trust (its uses still need the owner's click too).
+  every further use needs the owner's click unless a live "Allow for 10 min" grant covers it. The same turn (only
+  for an **approved** card: `approvalOwner` ignores denied / expired ones) may start or steer a subagent that keeps
+  vault trust; steering drops that subagent's window grants (`sa:<id>:*`), so its next credential use needs a click.
 - Inside the sandbox, code can read `/work/.vault` files and send them anywhere; the card says so.
 - A typed browser value briefly appears in agent-browser's own argv inside the sandbox.
 - A DB breach without the master key yields only ciphertext.
