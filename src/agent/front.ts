@@ -50,7 +50,7 @@ import { clipTokens, oneLine } from './util.js';
 import { redactToolInput } from './tool-redact.js';
 import { approvalOwner } from '../features/vault/identity.js';
 import { saveTrace, TraceRecorder } from './trace.js';
-import { newToolCallId, saveToolCalls } from './tool-calls.js';
+import { newToolCallId, saveToolCalls, toolCallRef } from './tool-calls.js';
 import { previewsConfigured, sandboxConfigured } from '../sandbox/settings.js';
 import { previewsOfRuns, type PreviewRow } from '../sandbox/preview/store.js';
 import { postUnannouncedPreviews } from '../sandbox/preview/reply-blocks.js';
@@ -1152,7 +1152,15 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
     if (stopPoll) clearInterval(stopPoll);
     // Each reported call is stored with its input and output under a stable id (get_tool_result, tool-calls.ts).
     // get_tool_result's own calls aren't stored again (a copy of a copy that would only extend its retention).
-    const toStore = reportedToolCalls(turnCalls).map((c) => ({ ...c, id: c.tool === 'get_tool_result' ? '' : newToolCallId() }));
+    // Ids derive from the model's tool call id, so a late result (approval card, background call) finds the row.
+    const usedIds = new Set<string>();
+    const toStore = reportedToolCalls(turnCalls).map((c) => {
+      if (c.tool === 'get_tool_result') return { ...c, id: '' };
+      let id = c.callId ? toolCallRef(turnId, c.callId) : newToolCallId();
+      if (usedIds.has(id)) id = newToolCallId(); // a provider reusing a tool call id within the turn
+      usedIds.add(id);
+      return { ...c, id };
+    });
     const stored = await saveToolCalls({
       threadId: turn.threadId,
       turnId,

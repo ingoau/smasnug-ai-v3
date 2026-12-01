@@ -10,8 +10,13 @@
  * connector tools scrub secrets from their own output before the model sees it, so what's stored is already clean.
  * The result goes back to the model wrapped as untrusted data. Retention follows traces (features/retention.ts, pipeline/store.ts
  * applyDelete, the privacy withdrawal).
+ *
+ * Late results: a call that waits on the owner's approval card (outcome mode) or starts a background connector call
+ * returns a placeholder in its turn; the real result arrives in a later outcome turn. recordLateResult writes it into
+ * the call's row (ids are derived from turn + SDK tool call id, so both sides find the same row whichever comes first).
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import type { TransactionSql } from 'postgres';
 import { sql } from '../db/index.js';
 import { log } from '../log.js';
 import { untrusted } from '../tools/util.js';
@@ -26,6 +31,11 @@ const ID_RE = /^tc_[a-z0-9]{6,20}$/;
 
 export function newToolCallId(): string {
   return `tc_${randomBytes(8).readBigUInt64BE().toString(36).padStart(10, '0').slice(-10)}`;
+}
+
+/** The stored id of a turn's tool call (the model's tool call id): a late result finds the same row. */
+export function toolCallRef(turnId: number, callId: string): string {
+  return `tc_${createHash('sha256').update(`${turnId}:${callId}`).digest().readBigUInt64BE().toString(36).padStart(10, '0').slice(-10)}`;
 }
 
 export type ToolCallRecord = {
@@ -61,7 +71,10 @@ export async function saveToolCalls(a: {
 }): Promise<Set<string>> {
   if (!a.calls.length) return new Set();
   const channelId = a.threadId.split(':')[0]!;
-  const rows = a.calls.map((c) => ({
+  // One row per id (an upsert can't touch a row twice).
+  const seen = new Set<string>();
+  const calls = a.calls.filter((c) => !seen.has(c.id) && Boolean(seen.add(c.id)));
+  const rows = calls.map((c) => ({
     id: c.id,
     threadId: a.threadId,
     channelId,
@@ -74,7 +87,13 @@ export async function saveToolCalls(a: {
     startedAt: a.startedAt,
   }));
   try {
-    await sql`insert into tool_calls ${sql(rows)} on conflict (id) do nothing`;
+    // A late result recorded first (recordLateResult) is kept: what the turn saw was only its placeholder.
+    await sql`
+      insert into tool_calls ${sql(rows)} on conflict (id) do update set
+        tool = excluded.tool, input = excluded.input, started_at = excluded.started_at,
+        output = case when tool_calls.late_result then tool_calls.output else excluded.output end,
+        is_error = case when tool_calls.late_result then tool_calls.is_error else excluded.is_error end
+      where tool_calls.turn_id = excluded.turn_id`;
     const dropped = await sql<{ id: string }[]>`
       delete from tool_calls t where t.turn_id = ${a.turnId} and exists (
         select 1 from messages m where m.channel_id = ${channelId} and m.deleted and m.deleted_at >= ${a.startedAt})
@@ -85,6 +104,40 @@ export async function saveToolCalls(a: {
     log.warn({ err, threadId: a.threadId, turnId: a.turnId }, 'saving tool calls failed');
     return new Set();
   }
+}
+
+/**
+ * The real result of a turn's tool call that returned a placeholder (awaiting approval, started in the background),
+ * written into the call's row, in the transaction that settles it. If the turn hasn't saved its calls yet, an invisible
+ * row (tool '') holds it until it does. A failure is logged, never thrown: it must not undo the settling.
+ */
+export async function recordLateResult(
+  tx: TransactionSql<{}>,
+  o: { turnId: number | string | null | undefined; callId: string | null | undefined; output: string; isError?: boolean },
+): Promise<void> {
+  if (o.turnId == null || !o.callId) return;
+  const turnId = Number(o.turnId);
+  const id = toolCallRef(turnId, o.callId);
+  const output = asText(o.output, TOOL_CALL_CLIP);
+  try {
+    await tx.savepoint(
+      (sp) => sp`
+        insert into tool_calls (id, thread_id, channel_id, turn_id, author_id, ephemeral, tool, input, output, is_error, started_at, late_result)
+        select ${id}, t.thread_id, split_part(t.thread_id, ':', 1), t.id, t.author_id, t.ephemeral, '', '', ${output}, ${Boolean(o.isError)},
+               coalesce(t.started_at, now()), true
+        from turns t where t.id = ${turnId}
+        on conflict (id) do update set output = excluded.output, is_error = excluded.is_error, late_result = true
+        where tool_calls.turn_id = excluded.turn_id`,
+    );
+  } catch (err) {
+    log.warn({ err, turnId, id }, 'recording a late tool result failed');
+  }
+}
+
+/** The result part of an outcome turn's input: up to the block's closing tag (drops the instructions after it). */
+export function lateResultText(input: string, closingTag: string): string {
+  const end = input.lastIndexOf(closingTag);
+  return end < 0 ? input : input.slice(0, end + closingTag.length);
 }
 
 type StoredCall = { id: string; tool: string; input: string; output: string | null; isError: boolean; createdAt: Date; turnId: number };
@@ -99,7 +152,7 @@ export async function findToolCall(threadId: string, speakerId: string, viewer: 
   if (!ID_RE.test(key)) return null;
   const [row] = await sql<StoredCall[]>`
     select id, tool, input, output, is_error, created_at, turn_id::int as turn_id from tool_calls
-    where id = ${key} and thread_id = ${threadId} and author_id = ${speakerId}
+    where id = ${key} and thread_id = ${threadId} and author_id = ${speakerId} and tool <> ''
       and (not ephemeral or author_id = ${viewer})`;
   return row ?? null;
 }

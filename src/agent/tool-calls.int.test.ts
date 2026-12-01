@@ -179,4 +179,81 @@ describe.skipIf(!INTEGRATION)('tool-call reference (DB)', () => {
     await sql`delete from threads where id = ${other.threadId}`;
     expect(await sql`select id from tool_calls where id = ${ido}`).toHaveLength(0);
   });
+
+  it('late results (approval / background outcome) replace the placeholder, whichever is saved first', async () => {
+    const record = (turnId: number, callId: string, output: string) => sql.begin((tx) => tc.recordLateResult(tx, { turnId, callId, output }));
+    const placeholder = 'Awaiting approval: … Nothing ran yet.';
+
+    // The turn saved its calls first: the outcome replaces the placeholder.
+    const a = await seed();
+    const ida = tc.toolCallRef(a.turnId, 'toolu_a');
+    await save(a, [{ id: ida, tool: 'use_connector', input: { tool: 't3_thread_launch' }, output: placeholder }]);
+    await record(a.turnId, 'toolu_a', '<approval_outcome decision="approved">threadId: mcp:e45f</approval_outcome>');
+    const got = await tc.getToolResult(a.threadId, 'U_A', null, ida);
+    expect(got).toContain('threadId: mcp:e45f');
+    expect(got).not.toContain('Awaiting approval');
+    expect(got).toContain('t3_thread_launch');
+
+    // The owner clicked before the turn ended: an invisible row holds it, and the turn's save keeps it.
+    const b = await seed();
+    const idb = tc.toolCallRef(b.turnId, 'toolu_b');
+    await record(b.turnId, 'toolu_b', 'the real result');
+    expect(await tc.findToolCall(b.threadId, 'U_A', null, idb)).toBeNull();
+    expect([...(await save(b, [{ id: idb, tool: 'use_connector', input: { tool: 'x' }, output: placeholder }]))]).toEqual([idb]);
+    const rb = await tc.findToolCall(b.threadId, 'U_A', null, idb);
+    expect(rb).toMatchObject({ tool: 'use_connector', output: 'the real result', isError: false });
+    expect(rb!.input).toContain('"tool":"x"');
+
+    // Scoped like the turn: a private turn's late row stays private; another speaker never sees it.
+    const p = await seed({ ephemeral: true });
+    const idp = tc.toolCallRef(p.turnId, 'toolu_p');
+    await record(p.turnId, 'toolu_p', 'private result');
+    await save(p, [{ id: idp, tool: 'use_connector', input: {}, output: placeholder }], { ephemeral: true });
+    expect(await tc.findToolCall(p.threadId, 'U_A', null, idp)).toBeNull();
+    expect(await tc.findToolCall(p.threadId, 'U_A', 'U_A', idp)).toMatchObject({ output: 'private result' });
+    expect(await tc.findToolCall(p.threadId, 'U_B', 'U_B', idp)).toBeNull();
+
+    // Nothing to link (wait mode, no turn) or a turn that's gone: a no-op, never a throw.
+    await sql.begin((tx) => tc.recordLateResult(tx, { turnId: null, callId: 'x', output: 'y' }));
+    await record(2_000_000_000, 'toolu_gone', 'y');
+    expect(await sql`select id from tool_calls where id = ${tc.toolCallRef(2_000_000_000, 'toolu_gone')}`).toHaveLength(0);
+    // Derived ids are stable and distinct per turn + call.
+    expect(tc.toolCallRef(a.turnId, 'toolu_a')).toBe(ida);
+    expect(tc.toolCallRef(a.turnId, 'toolu_b')).not.toBe(ida);
+    expect(ida).toMatch(/^tc_[a-z0-9]{10}$/);
+  });
+
+  it("an approval's outcome becomes the asking call's stored result", async () => {
+    const approvals = await import('../features/vault/approvals.js');
+    const s = await seed();
+    approvals.registerApprovalExecutor('test_late', async (row, _payload, decision) => ({
+      input: approvals.outcomeInput(row, decision, 'the launched thread is mcp:abc'),
+      fallback: 'done',
+    }));
+    const id = tc.toolCallRef(s.turnId, 'toolu_ok');
+    await save(s, [{ id, tool: 'use_connector', input: {}, output: 'Awaiting approval: …' }]);
+    const res = await approvals.requestApproval({ ownerId: 'U_A', threadId: s.threadId, kind: 'test_late', mode: 'outcome', title: 'Do it?', detail: [], toolCall: { turnId: s.turnId, callId: 'toolu_ok' } });
+    expect(res.status).toBe('pending');
+    const row = await approvals.loadApproval((res as { id: string }).id);
+    expect(row).toMatchObject({ turnId: s.turnId, toolCallId: 'toolu_ok' });
+    await approvals.handleApprovalAction({ userId: 'U_A', value: row!.id, actionId: approvals.APPROVE_ONCE, responseUrl: 'https://hooks.fake/late', body: {} } as any);
+    const got = (await tc.findToolCall(s.threadId, 'U_A', null, id))!;
+    expect(got.output).toMatch(/^<approval_outcome id="[^"]+" kind="test_late" decision="approved">\nthe launched thread is mcp:abc\n<\/approval_outcome>$/);
+
+    // Decided but never settled (worker died): settled as interrupted, recorded too.
+    const id2 = tc.toolCallRef(s.turnId, 'toolu_int');
+    await save(s, [{ id: id2, tool: 'use_connector', input: {}, output: 'Awaiting approval: …' }]);
+    await sql`
+      insert into vault_approvals (owner_id, kind, mode, thread_id, title, status, scope, expires_at, decided_at, turn_id, tool_call_id)
+      values ('U_A', 'test_late', 'outcome', ${s.threadId}, 'Run?', 'approved', 'once', now(), now() - interval '10 minutes', ${s.turnId}, 'toolu_int')`;
+    await approvals.settleInterrupted();
+    expect((await tc.findToolCall(s.threadId, 'U_A', null, id2))!.output).toContain('may or may not have run');
+
+    // Cancelled (e.g. the connection was revoked): no outcome turn, but the stored result says so.
+    const id3 = tc.toolCallRef(s.turnId, 'toolu_cancel');
+    await save(s, [{ id: id3, tool: 'use_connector', input: {}, output: 'Awaiting approval: …' }]);
+    const res3 = await approvals.requestApproval({ ownerId: 'U_A', threadId: s.threadId, kind: 'test_late', mode: 'outcome', title: 'Do it?', detail: [], toolCall: { turnId: s.turnId, callId: 'toolu_cancel' } });
+    await approvals.decide((await approvals.loadApproval((res3 as { id: string }).id))!, 'cancelled');
+    expect((await tc.findToolCall(s.threadId, 'U_A', null, id3))!.output).toMatch(/decision="cancelled">\nThe card was cancelled/);
+  });
 });

@@ -244,7 +244,7 @@ export function registerVaultTools(): void {
           website: z.string().max(300).optional().describe('Domain it is for, e.g. "github.com".'),
           why: z.string().min(1).max(400).describe('What you need it for, shown on the card.'),
         }),
-        execute: async (a) => {
+        execute: async (a, opts) => {
           const id = vaultIdentity(ctx);
           if (!id.ok) return id.reason;
           const name = normalizeName(a.name);
@@ -260,6 +260,7 @@ export function registerVaultTools(): void {
             title: `*The agent asks you to add ${a.type === 'login' ? 'a login' : 'an API key / secret'} called \`${mrkdwnEscape(name)}\`${domains.length ? ` for ${mrkdwnEscape(domains.join(', '))}` : ''}.*`,
             detail: [`*Why:* ${truncate(mrkdwnEscape(a.why), 400)}`, 'You type it in a private form; it is stored encrypted and never shown in the thread.'],
             payload: { name, type: a.type, domains },
+            ...(id.role === 'front' ? { toolCall: { turnId: ctx.turnId, callId: opts?.toolCallId } } : {}),
             buttons: (approvalId) => [
               { type: 'button', action_id: ADD_REQUESTED_ACTION, text: { type: 'plain_text', text: 'Add it' }, style: 'primary', value: approvalId },
               { type: 'button', action_id: DENY, text: { type: 'plain_text', text: 'Not now' }, value: approvalId },
@@ -295,7 +296,7 @@ export function registerVaultTools(): void {
           body: z.string().max(20_000).optional(),
           purpose: z.string().min(1).max(300).describe('What this request is for, shown to the owner.'),
         }),
-        execute: async (a) => {
+        execute: async (a, opts) => {
           const id = vaultIdentity(ctx);
           if (!id.ok) return id.reason;
           const c = await getCredential(id.ownerId, a.credential);
@@ -330,6 +331,7 @@ export function registerVaultTools(): void {
             grantKey: grantKeyFor(id, `cred:${c.id}`),
             ...card,
             payload: req,
+            ...(id.role === 'front' ? { toolCall: { turnId: ctx.turnId, callId: opts?.toolCallId } } : {}),
           });
           if (res.status === 'failed') return `Couldn't ask the owner: ${res.reason}.`;
           if (res.status === 'pending') {

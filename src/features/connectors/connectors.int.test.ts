@@ -248,6 +248,7 @@ describe.skipIf(!INTEGRATION)('connectors integration', () => {
     await settings.setKnob(owner, 'notes', 'read', 'always_allow');
     const inlineLimits = { tools: 1, chars: 100_000 };
     const turnId = 900_000_000 + Math.floor(Math.random() * 1_000_000);
+    await sql`insert into turns (id, thread_id, author_id, status) values (${turnId}, ${threadId}, ${owner}, 'running')`;
     const r = await tools.startConnectorTools({ turn: { ...turn, id: turnId }, speakerId: owner, taken: [], inlineLimits }).collect();
     const use = r.tools.use_connector as any;
     const run = (input: unknown, toolCallId: string) => use.execute(input, { toolCallId, messages: [] });
@@ -274,6 +275,11 @@ describe.skipIf(!INTEGRATION)('connectors integration', () => {
     expect(sched!.input).toContain('<untrusted_content');
     expect(sched!.input).not.toContain(KEY);
     expect(sched!.fallback).toBe('Done: Notes `get_note` finished.');
+    // The starting call's stored result (get_tool_result) is the result, not "Started in the background".
+    const { toolCallRef } = await import('../../agent/tool-calls.js');
+    const [late] = await sql<{ output: string; lateResult: boolean }[]>`select output, late_result from tool_calls where id = ${toolCallRef(turnId, 'bg-a')}`;
+    expect(late!.lateResult).toBe(true);
+    expect(late!.output).toMatch(new RegExp(`^<connector_result id="${id}" connector="notes" tool="get_note" status="ok">[\\s\\S]*called get_note \\{"id":"bg1"\\}[\\s\\S]*</connector_result>$`));
     const [outcomeTurn] = await sql<{ kind: string; authorId: string; isMention: boolean }[]>`select kind, author_id, is_mention from turns where id = ${sched!.turnId}`;
     expect(outcomeTurn).toEqual({ kind: 'scheduled', authorId: owner, isMention: true });
     // That outcome turn is the owner's own: it keeps their connector tools (e.g. to chain the next call).

@@ -19,6 +19,7 @@ import type { Job } from 'bullmq';
 import type { TransactionSql } from 'postgres';
 import { enqueue, QUEUE } from '../../core/queues.js';
 import { sql } from '../../db/index.js';
+import { lateResultText, recordLateResult } from '../../agent/tool-calls.js';
 import { log } from '../../log.js';
 import { outcomeSkipReason, settleWithOutcome } from '../outcome-turn.js';
 import { mrkdwnEscape, truncate } from '../util.js';
@@ -56,9 +57,11 @@ interface CallRow {
   tool: string;
   mode: BackgroundMode;
   status: string;
+  turnId: number | null;
+  toolCallId: string | null;
 }
 
-const COLS = sql`id, owner_id, thread_id, slug, tool, mode, status`;
+const COLS = sql`id, owner_id, thread_id, slug, tool, mode, status, turn_id::int as turn_id, tool_call_id`;
 
 /**
  * Queue the call (the caller already ran every check for `mode`). Returns the tool result for the model: started, or
@@ -130,16 +133,24 @@ export function backgroundFallback(connectorName: string, tool: string, status: 
 /** Set the row's final status (only from `from`) and create the outcome turn, in one transaction. */
 async function settle(row: CallRow, from: 'queued' | 'running', o: { status: 'ok' | 'error' | 'failed' | 'interrupted' | 'skipped'; connectorName: string; body?: string; skip?: string }): Promise<void> {
   const status = o.status;
-  const transition = async (tx: TransactionSql<{}>) =>
-    (await tx`update connector_background_calls set status = ${status}, payload_enc = null, settled_at = now()
-              where id = ${row.id} and status = ${from} and settled_at is null returning id`).length > 0;
   const shown = status === 'skipped' ? null : status;
+  const input = shown ? backgroundOutcomeInput({ id: row.id, slug: row.slug, tool: row.tool, connectorName: o.connectorName, status: shown, body: o.body ?? '' }) : '';
+  // What the starting use_connector call's stored result becomes (get_tool_result), in the settling transaction.
+  const result = shown
+    ? lateResultText(input, '</connector_result>')
+    : `<connector_result id="${row.id}" connector="${attr(row.slug, 40)}" tool="${attr(row.tool)}" status="skipped">\nNothing ran${o.skip ? ` (${o.skip})` : ''}.\n</connector_result>`;
+  const transition = async (tx: TransactionSql<{}>) => {
+    const moved = (await tx`update connector_background_calls set status = ${status}, payload_enc = null, settled_at = now()
+              where id = ${row.id} and status = ${from} and settled_at is null returning id`).length > 0;
+    if (moved) await recordLateResult(tx, { turnId: row.turnId, callId: row.toolCallId, output: result });
+    return moved;
+  };
   await settleWithOutcome({
     threadId: row.threadId,
     speakerId: row.ownerId,
     source: 'connector_call',
     sourceRef: row.id,
-    input: shown ? backgroundOutcomeInput({ id: row.id, slug: row.slug, tool: row.tool, connectorName: o.connectorName, status: shown, body: o.body ?? '' }) : '',
+    input,
     fallback: shown ? backgroundFallback(o.connectorName, row.tool, shown) : null,
     // The owner asked for this and is waiting for it: status from the start, a reply is expected.
     isMention: true,

@@ -195,7 +195,7 @@ export const AUTO_FALLBACK_WARNING =
  * Ask the owner (prompt mode, or auto mode after the check refused: `fallback`, which adds a warning and offers no
  * "Allow for 10 min", so one doubtful approval never covers later calls). Returns the tool result text for the agent.
  */
-async function promptCall(spec: CallSpec, conn: Connection, signal?: AbortSignal, fallback = false): Promise<string> {
+async function promptCall(spec: CallSpec, conn: Connection, signal?: AbortSignal, fallback = false, toolCall?: { turnId?: number; callId?: string }): Promise<string> {
   const preview = argsPreview(spec.args, conn);
   if (preview === null) {
     await audit({ ownerId: spec.ownerId, credentialId: conn.cred.id, credentialName: conn.cred.name, action: 'connector_call', tool: `${spec.def.slug}:${spec.tool}`, threadId: spec.threadId, outcome: 'refused', detail: { mode: 'prompt', connector: spec.def.slug, tool: spec.tool, reason: 'args_too_long' } });
@@ -218,6 +218,8 @@ async function promptCall(spec: CallSpec, conn: Connection, signal?: AbortSignal
     title: `Let me use your *${mrkdwnEscape(spec.def.name)}* connection to run \`${mrkdwnEscape(spec.tool)}\`?`,
     detail: [...(fallback ? [AUTO_FALLBACK_WARNING] : []), `_${CLASS_LABELS[spec.cls]} action. Arguments:_`, preview],
     payload: { slug: spec.def.slug, tool: spec.tool, cls: spec.cls, args: spec.args, generation },
+    // The outcome becomes this call's stored result (get_tool_result).
+    ...(toolCall ? { toolCall } : {}),
   });
   if (res.status === 'failed') return `Not done: couldn't ask the owner for approval (${res.reason}).`;
   if (res.status === 'pending')
@@ -292,6 +294,7 @@ function buildTool(o: {
       const limitErr = await takeLimit('credential_use', ownerId, threadId);
       if (limitErr) return limitErr;
       // A call that may run now (always allow, or auto once the check approved it).
+      const toolCall = { turnId: o.turnId, callId: options?.toolCallId };
       const runNow = async (m: BackgroundMode): Promise<string> => {
         if (!background) return runConnectorCall(spec, m, options?.abortSignal);
         // The outcome turn wouldn't be private: in a !p answer, run it in the turn.
@@ -310,7 +313,7 @@ function buildTool(o: {
             await audit({ ...auditBase, outcome: 'refused', detail: { mode, connector: def.slug, tool: t.name, verifier: v.reason.slice(0, 120), ...(card ? { fallback: 'card' } : {}) } });
             if (card) {
               o.fallbacks.add(key);
-              return await promptCall(spec, conn, options?.abortSignal, true);
+              return await promptCall(spec, conn, options?.abortSignal, true, toolCall);
             }
             return (
               `Not done: the safety check didn't find that <@${ownerId}> themself asked for this ${def.name} action (${t.name}), so it was refused` +
@@ -320,7 +323,7 @@ function buildTool(o: {
           }
           return await runNow(mode);
         }
-        if (mode === 'prompt') return await promptCall(spec, conn, options?.abortSignal);
+        if (mode === 'prompt') return await promptCall(spec, conn, options?.abortSignal, false, toolCall);
         return await runNow(mode);
       } catch (err) {
         if (!(err instanceof ConnectorError)) log.warn({ err, slug: def.slug, tool: t.name }, 'connector call failed');
