@@ -49,7 +49,7 @@ Tool
 Gate
 Front agent
 Children
-Slack search (`slack_search`, user token, public channels only: each result's channel is verified public via the workspace directory or cached `conversations.info`, fail closed; counts come from the filtered list; shared rate limit, see Slack search). Hits show Slack's nearby messages (`previous`/`next`, same channel, `##` dropped) and mark thread replies; `read_public_thread` opens any public-channel thread (user token, `channels:history`, same public check); `read_public_channel` reads top-level messages in any public channel by permalink / channel+ts (surrounding context or paging older/newer)
+Slack search (`slack_search`, user token, public channels only: each result's channel is verified public via the workspace directory or cached `conversations.info`, fail closed; counts come from the filtered list; shared rate limit, see Slack search). Hits show Slack's nearby messages (`previous`/`next`, same channel, `##` dropped) and mark thread replies; under them, one line per person the shown hits name who set pronouns or a title (at most 15, no bots or deactivated accounts; `renderResultPeople`); `read_public_thread` opens any public-channel thread (user token, `channels:history`, same public check); `read_public_channel` reads top-level messages in any public channel by permalink / channel+ts (surrounding context or paging older/newer)
 
 ✓
 ✓

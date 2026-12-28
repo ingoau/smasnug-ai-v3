@@ -124,6 +124,25 @@ export function renderParticipants(infos: (UserInfo | null | undefined)[], now: 
     .join('\n');
 }
 
+/** People listed under a set of search results. */
+export const MAX_RESULT_PEOPLE = 15;
+
+/**
+ * Pronouns and title of the people named in rendered results, one line each (`<@U…|Name> — she/her, Designer`), in the
+ * order given. Only people who set one of the two; bots and deactivated accounts are left out. '' when there are none.
+ */
+export function renderResultPeople(ids: string[], infos: Map<string, UserInfo>, max = MAX_RESULT_PEOPLE): string {
+  const lines: string[] = [];
+  for (const id of new Set(ids)) {
+    if (lines.length >= max) break;
+    const u = infos.get(id);
+    if (!u || u.isBot || u.deleted) continue;
+    const details = [profileText(u.pronouns), profileText(u.title)].filter(Boolean);
+    if (details.length) lines.push(`${personRef(u.id, profileText(u.name))} — ${details.join(', ')}`);
+  }
+  return lines.join('\n');
+}
+
 /** Current UTC time with the weekday, e.g. "Tuesday 2026-10-07 01:23 UTC". */
 export function formatUtcNow(now: Date): string {
   const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long' }).format(now);

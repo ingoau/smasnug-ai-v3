@@ -62,6 +62,18 @@ const MATCHES = [
   match('04', PUB2, 'a reply', { permalink: `https://fixture.slack.com/archives/${PUB2}/p1790000004000100?thread_ts=1790000003.000100` }),
 ];
 
+/** Hits for the "people" query, and the profiles of who they name. */
+const PEOPLE: Record<string, any> = {
+  [`U2SSP1${r}`]: { profile: { display_name: 'Pat', real_name: 'Patricia Long', pronouns: 'they/them', title: 'Designer' } },
+  [`U2SSP2${r}`]: { profile: { display_name: 'Quinn', pronouns: 'she/her' } },
+  [`U2SSP3${r}`]: { profile: { display_name: 'Plain' } },
+  [`U2SSP4${r}`]: { is_bot: true, profile: { display_name: 'Helper', title: 'I am a bot' } },
+};
+const PEOPLE_MATCHES = [
+  match('11', PUB, `thanks <@U2SSP2${r}>`, { user: `U2SSP1${r}`, next: { ts: '1790000011.000200', user: `U2SSP3${r}`, text: 'nice' } }),
+  match('12', PUB, 'again', { user: `U2SSP1${r}`, next: { ts: '1790000012.000200', user: `U2SSP4${r}`, text: 'beep' } }),
+];
+
 let searchCalls: { query: string; sort: string; sortDir: string }[] = [];
 let busyQueries = new Set<string>();
 /** Busy on the first call only (a quick try that gets queued; the queued search then gets a slot). */
@@ -72,13 +84,14 @@ const removers = [
     if (method === 'conversations.info' && [PUB, PUB2, PRIV].includes(String(args.channel))) {
       return { ok: true, channel: { id: args.channel, name: args.channel === PUB ? 'ship' : 'lounge', is_channel: true, is_private: args.channel === PRIV } };
     }
+    if (method === 'users.info' && PEOPLE[String(args.user)]) return { ok: true, user: { id: args.user, name: 'handle', ...PEOPLE[String(args.user)] } };
     if (method !== 'search.messages' || !String(args.query).startsWith(`ss${r}`)) return undefined;
     const q = String(args.query);
     searchCalls.push({ query: q, sort: String(args.sort), sortDir: String(args.sort_dir) });
     if (busyQueries.has(q)) throw new SlackBusyError('slack:rl:user:search.messages', 42_000);
     if (busyOnce.delete(q)) throw new SlackBusyError('slack:rl:user:search.messages', 20_000);
     if (q === slowQuery) await new Promise((res) => setTimeout(res, 150));
-    return { ok: true, messages: { total: 999, matches: MATCHES } };
+    return { ok: true, messages: { total: 999, matches: q.endsWith(' people') ? PEOPLE_MATCHES : MATCHES } };
   }),
 ];
 const q = (s: string) => `ss${r} ${s}`;
@@ -120,6 +133,23 @@ describe('slimMatch', () => {
     const out = formatSearchMatch(slim, 0, names, files);
     expect(out).toContain('logo [file file_abcdefghij: logo.png, image, from <@U1|Sam>]');
     expect(out).toContain('nice [file: other.png]');
+  });
+});
+
+describe('slack_search people', () => {
+  it('lists pronouns and title once per person the results name, only for those who set them; no bots', async () => {
+    const out: string = await exec(toolsFor('child', ctx()).slack_search, { query: q('people') });
+    const [hits, people] = out.split('People in these results (pronouns, title; user-written):\n');
+    expect(hits).toContain(`<@U2SSP1${r}|Pat>`);
+    expect(hits).not.toContain('they/them');
+    expect(people!.split('\n').slice(0, 2)).toEqual([`<@U2SSP1${r}|Pat> — they/them, Designer`, `<@U2SSP2${r}|Quinn> — she/her`]);
+    expect(people).not.toMatch(/Plain|Helper|Patricia/);
+  });
+
+  it('no list when nobody named set either', async () => {
+    const out: string = await exec(toolsFor('child', ctx()).slack_search, { query: q('nobody') });
+    expect(out).toContain('(2 shown, public channels only)');
+    expect(out).not.toContain('People in these results');
   });
 });
 
