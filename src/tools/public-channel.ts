@@ -296,7 +296,8 @@ registerTool({
             );
           }
           lines.push(...msgs.map(mark));
-          return untrusted(`slack channel (${visibility})`, `${lines.join('\n')}${peopleNote(peopleIn(msgs), people)}`);
+          const body = lines.join('\n');
+          return untrusted(`slack channel (${visibility})`, `${body}${peopleNote(peopleIn(msgs, body), people)}`);
         } catch (err) {
           if (err instanceof SlackBusyError) return slackBusyText(`that channel (${chLabel})`, err.waitMs);
           const code = slackErrorCode(err);

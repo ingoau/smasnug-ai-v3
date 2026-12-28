@@ -260,6 +260,9 @@ export function havenFixtureHandler(opts: { onRepliesCall?: (token: string, args
     if (method === 'search.messages' && /haven|canberra|jam|day 1|november|october/i.test(String(args.query))) {
       return { ok: true, query: args.query, messages: { total: 2, matches: havenSearchMatches() } };
     }
+    if (method === 'users.info' && args.user === 'U0HVNKAI') {
+      return { ok: true, user: { id: 'U0HVNKAI', name: 'u0hvnkai', is_bot: false, profile: { display_name: 'User U0HVNKAI', pronouns: 'they/them', title: 'Organiser' } } };
+    }
     if (args.channel !== HAVEN.channel) return undefined;
     if (method === 'conversations.info') return { ok: true, channel: { id: HAVEN.channel, name: HAVEN.channelName, is_channel: true, is_private: false, is_member: false } };
     if (method === 'conversations.history') {

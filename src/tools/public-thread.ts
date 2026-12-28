@@ -186,7 +186,8 @@ registerTool({
           if (earlier > 0) lines.push(`[${earlier} earlier ${earlier === 1 ? 'reply' : 'replies'} not shown]`);
           lines.push(...slice.map(mark));
           if (later > 0) lines.push(`[${later} later ${later === 1 ? 'reply' : 'replies'} not shown; raise limit (max ${MAX_LIMIT}) or open the permalink of a later reply]`);
-          return untrusted(`slack thread (${visibility} channel)`, `${lines.join('\n')}${peopleNote(peopleIn(shown), people)}`);
+          const body = lines.join('\n');
+          return untrusted(`slack thread (${visibility} channel)`, `${body}${peopleNote(peopleIn(shown, body), people)}`);
         } catch (err) {
           log.warn({ err, channel, rootTs }, 'read_public_thread failed');
           return `Could not read the thread: ${errMsg(err)}`;

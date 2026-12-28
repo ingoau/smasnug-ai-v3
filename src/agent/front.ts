@@ -8,7 +8,7 @@ import { appendEvent, parseThreadId, threadTsArg } from '../core/events.js';
 import { getBotIdentity, slackCall, userbotConfigured } from '../core/slack.js';
 import { getUserInfo, getUserInfos, type UserInfo } from '../context/users.js';
 import { getConversationInfo, renderConversation } from '../context/conversation.js';
-import { formatUtcNow, pickParticipantIds, privilegesLine, profileText, renderParticipants, speakerDetailLines } from '../context/people.js';
+import { formatUtcNow, MAX_PARTICIPANTS, pickParticipantIds, privilegesLine, profileText, renderParticipants, speakerDetailLines } from '../context/people.js';
 import { EXTRAS } from '../tools/extras.js';
 import { toolsFor } from '../core/tools.js';
 import type { StoredMessage, TurnRow } from '../core/types.js';
@@ -93,6 +93,9 @@ export interface TurnIO {
 const MAX_STEPS = 12;
 /** How often a running turn checks for `!stop` between step boundaries (the check is one Redis GET). */
 export const STOP_POLL_MS = 500;
+
+/** Longest rate-limit wait for a participant's users.info (only for a missing or day-old profile): past it, the stale one or none. */
+const PARTICIPANT_LOOKUP_WAIT_MS = 1000;
 
 /** Per-section token budgets for the prompt. */
 export const BUDGET = {
@@ -184,12 +187,13 @@ async function speakerInfo(userId: string): Promise<Speaker> {
 
 /**
  * Other people in or mentioned in the thread (most relevant first; not the speaker, not the bot), one line each from
- * the workspace directory (one batch lookup). A failed lookup just leaves that person out.
+ * the workspace directory (one batch lookup). A failed lookup just leaves that person out. Looks up more ids than it
+ * lists, so bots and deactivated accounts don't use up places.
  */
 export async function renderParticipantsSection(ids: string[] | undefined, speakerId: string, now: Date, selfUserId?: string): Promise<string> {
-  const pick = pickParticipantIds(ids ?? [], [speakerId, selfUserId]);
+  const pick = pickParticipantIds(ids ?? [], [speakerId, selfUserId], MAX_PARTICIPANTS * 2);
   if (!pick.length) return '';
-  const infos = await getUserInfos(pick);
+  const infos = await getUserInfos(pick, { maxWaitMs: PARTICIPANT_LOOKUP_WAIT_MS });
   return renderParticipants(pick.map((id) => infos.get(id)), now);
 }
 

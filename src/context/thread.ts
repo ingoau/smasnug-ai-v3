@@ -323,5 +323,6 @@ export async function renderMessages(threadId: string, ts: string[]): Promise<st
 export async function renderRawMessages(threadId: string, msgs: RenderMsg[]): Promise<string> {
   await ensureThread(threadId);
   const fenv = await formatEnvFor(threadId, msgs, READ_CHARS);
-  return `${formatMessages(msgs, fenv)}${peopleNote(peopleIn(msgs), fenv.people)}`;
+  const body = formatMessages(msgs, fenv);
+  return `${body}${peopleNote(peopleIn(msgs, body), fenv.people)}`;
 }

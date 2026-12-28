@@ -5,7 +5,8 @@
  * length-capped, no angle brackets (they can't fake a section tag or a mention).
  */
 import { isValidTimeZone, tzOffsetMs } from '../features/schedule/time.js';
-import { personRef } from './format.js';
+import { sliceUnits } from '../tools/util.js';
+import { PEOPLE_HEADING, personRef } from './format.js';
 import type { UserInfo } from './users.js';
 
 /** Max chars per user-written profile field. */
@@ -22,7 +23,7 @@ export function profileText(s: unknown, max = PROFILE_FIELD_MAX): string | undef
     .replace(/\s+/g, ' ')
     .trim();
   if (!t) return undefined;
-  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+  return t.length > max ? `${sliceUnits(t, max - 1).trimEnd()}…` : t;
 }
 
 /** A Slack status emoji code (`:palm_tree:`) or nothing. */
@@ -116,10 +117,11 @@ export function pickParticipantIds(idsInOrder: string[], exclude: Iterable<strin
   return out;
 }
 
-/** The <participants> body: one line per looked-up human (bots, deleted and failed lookups left out). */
-export function renderParticipants(infos: (UserInfo | null | undefined)[], now: Date): string {
+/** The <participants> body: one line per looked-up human (bots, deleted and failed lookups left out), at most `max`. */
+export function renderParticipants(infos: (UserInfo | null | undefined)[], now: Date, max = MAX_PARTICIPANTS): string {
   return infos
     .filter((u): u is UserInfo => !!u && !u.isBot && !u.deleted)
+    .slice(0, max)
     .map((u) => participantLine(u, now))
     .join('\n');
 }
@@ -146,7 +148,7 @@ export function renderResultPeople(ids: string[], infos: Map<string, UserInfo>, 
 /** renderResultPeople as the end of a tool result (search hits, thread and channel pages), or ''. */
 export function peopleNote(ids: string[], infos: Map<string, UserInfo>): string {
   const people = renderResultPeople(ids, infos);
-  return people ? `\n\nPeople named above (pronouns, title; user-written):\n${people}` : '';
+  return people ? `\n\n${PEOPLE_HEADING}\n${people}` : '';
 }
 
 /** Current UTC time with the weekday, e.g. "Tuesday 2026-10-07 01:23 UTC". */

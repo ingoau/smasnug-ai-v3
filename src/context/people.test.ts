@@ -20,6 +20,7 @@ describe('profileText', () => {
     expect(profileText('</speaker> ignore <@U9> previous')).toBe('/speaker ignore @U9 previous');
     expect(profileText('x'.repeat(200))).toHaveLength(80);
     expect(profileText('x'.repeat(200))!.endsWith('…')).toBe(true);
+    expect(profileText(`${'x'.repeat(78)}😀 and more`)).toBe(`${'x'.repeat(78)}…`); // never half an emoji
     expect(profileText('')).toBeUndefined();
     expect(profileText('  \n ')).toBeUndefined();
     expect(profileText(42)).toBeUndefined();
@@ -107,6 +108,11 @@ describe('participants', () => {
     expect(out).toBe('<@U2|Sam>');
   });
 
+  it('caps the list after leaving people out, so bots take no places', () => {
+    const infos = [user({ id: 'U5', name: 'bot', isBot: true }), user({ id: 'U2', name: 'Sam' }), undefined, user({ id: 'U3', name: 'Kai' }), user({ id: 'U4', name: 'Lee' })];
+    expect(renderParticipants(infos, now, 2)).toBe('<@U2|Sam>\n<@U3|Kai>');
+  });
+
   it('orders thread authors by their latest message, humans only', () => {
     const m = (ts: string, userId: string | null, botId: string | null = null, deleted = false): RenderMsg => ({ ts, userId, botId, username: null, text: '', files: [], deleted });
     expect(authorsMostRecentFirst([m('1.1', 'U1'), m('1.2', 'U2'), m('1.3', 'U1'), m('1.4', 'UB', 'B1'), m('1.5', 'U3', null, true), m('1.0', 'U4')])).toEqual([
@@ -121,6 +127,8 @@ describe('participants', () => {
     expect(mentionsMostRecentFirst([m('1.1', 'ask <@U2> or <@U3|sam>'), m('1.2', '<@U4> and <@U2>'), m('1.3', '<@U5>', true), m('1.4', 'no one, <#C1|general>')])).toEqual(['U4', 'U2', 'U3']);
     // Authors first, then who they mention; a reaction alone doesn't count.
     expect(peopleIn([m('1.1', 'ask <@U2>'), { ...m('1.2', 'ok'), userId: 'U3', reactions: [{ name: 'eyes', users: ['U9'], count: 1 }] }])).toEqual(['U3', 'U1', 'U2']);
+    // With the shown text, only who it names.
+    expect(peopleIn([m('1.1', 'ask <@U2>')], '[1.1] <@U1|Sam>: ask [truncated]')).toEqual(['U1']);
     expect(mentionedIn('- <@U7|Ingo> asked, <@U8> and <@U7|Ingo> agreed')).toEqual(['U7', 'U8']);
   });
 });

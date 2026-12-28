@@ -134,7 +134,7 @@ registerTool({
           const res = await generateText({
             model: chatModel(MODELS.child),
             system: askThreadSystemPrompt(),
-            prompt: askThreadUserPrompt({ question, where: t.where, transcript: transcript.text, people: renderResultPeople(peopleIn(t.msgs), transcript.people, MAX_THREAD_PEOPLE) }),
+            prompt: askThreadUserPrompt({ question, where: t.where, transcript: transcript.text, people: renderResultPeople(peopleIn(t.msgs, transcript.text), transcript.people, MAX_THREAD_PEOPLE) }),
             providerOptions: modelOptions({ effort: reasoningEffort }),
             maxOutputTokens: MAX_OUTPUT_TOKENS,
             maxRetries: 1,

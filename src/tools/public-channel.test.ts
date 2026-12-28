@@ -12,7 +12,6 @@ import { toolsFor, type ToolContext } from '../core/tools.js';
 import { HAVEN, havenChannelHistory, havenFixtureHandler, havenSearchMatches } from '../context/fixtures.js';
 import './index.js';
 import { MISSING_SCOPE_MESSAGE, resolveChannelTarget } from './public-channel.js';
-import { rememberSlackUser } from './directory/store.js';
 import { forgetChannelVisibility } from './test-visibility.js';
 
 const channel = `C${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
@@ -259,14 +258,8 @@ describe('read_public_channel', () => {
   });
 
   it('ends with the pronouns / title of who the messages involve', async () => {
-    const kai = (profile: object) => rememberSlackUser({ id: 'U0HVNKAI', name: 'u0hvnkai', profile: { display_name: 'User U0HVNKAI', ...profile } });
-    await kai({ pronouns: 'they/them', title: 'Organiser' });
-    try {
-      const out: string = await exec(toolsFor('child', ctx()).read_public_channel, { permalink: havenSearchMatches()[1]!.permalink });
-      expect(out).toContain('\n\nPeople named above (pronouns, title; user-written):\n<@U0HVNKAI|User U0HVNKAI> — they/them, Organiser');
-    } finally {
-      await kai({});
-    }
+    const out: string = await exec(toolsFor('child', ctx()).read_public_channel, { permalink: havenSearchMatches()[1]!.permalink });
+    expect(out).toContain('\n\nPeople named above (pronouns, title; user-written):\n<@U0HVNKAI|User U0HVNKAI> — they/them, Organiser');
   });
 
   it('fails closed: private, unknown and non-C channels are refused without reading', async () => {
