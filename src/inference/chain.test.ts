@@ -150,6 +150,20 @@ describe('ModelChain', () => {
     expect(await read(chain(cand('a', a), cand('b', a)))).toEqual(['stream-start', 'custom', 'finish']);
   });
 
+  it('a refusal is what the caller gets if every other model fails', async () => {
+    const a = {
+      doStream: streams([{ type: 'stream-start', warnings: [] }, { type: 'finish', finishReason: refusal }]),
+      doGenerate: vi.fn(async () => ({ content: [], finishReason: refusal }) as any),
+    };
+    const errPart = { doStream: streams([{ type: 'error', error: 'x' }]), doGenerate: fails('x').doGenerate };
+    for (const b of [fails(httpError(503)), errPart]) {
+      const m = chain(cand('a', a), cand('b', b));
+      expect(await read(m)).toEqual(['stream-start', 'finish']);
+      expect(m.current.model.modelId).toBe('a');
+      expect((await m.doGenerate(opts)).finishReason).toEqual(refusal);
+    }
+  });
+
   it('never switches once output has streamed', async () => {
     const b = says('b');
     const cut = chain(cand('a', { doStream: streams([{ type: 'text-start', id: '1' }, { type: 'text-delta', id: '1', delta: 'a' }, { type: 'error', error: 'x' }]) }), cand('b', b));
@@ -231,7 +245,8 @@ describe('ModelChain', () => {
     const p = text(new ModelChain([a, cand('b', says('b'))], 900), { ...opts, abortSignal: signal });
     await vi.advanceTimersByTimeAsync(600);
     expect(await p).toBe('b');
-    expect(a.cooldowns.model.active()).toBe(true);
+    // It may just be slow: other jobs, with more time, still start with it.
+    expect(a.cooldowns.model.active()).toBe(false);
   });
 
   it('leaves a stream alone once it produces output, however slow', async () => {

@@ -99,7 +99,7 @@ first.
   Once it has started to answer, there is no limit of this kind.
 - Everything else gets 2 × `timeoutSec` for the whole answer. Most of those jobs have a time limit of their own (15 s for a
   yes/no answer, up to 90 s for `ask_file` and summaries); a model then gets at most two thirds of what is left of it, so there
-  is time for the next one.
+  is time for the next one. Running out of that share doesn't make other jobs skip the model.
 
 An agent run stays on the model that answered it instead of going back up the list at its next step: switching loses the
 prompt cache and the model's reasoning so far. New runs start from the top. The `usage` table and the traces' steps record the model that answered.

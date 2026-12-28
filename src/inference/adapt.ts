@@ -82,9 +82,10 @@ export function adaptCall(options: CallOptions, d: Dialect): CallOptions {
   if (!d.claude) return call;
 
   const { temperature: _t, topP: _p, topK: _k, ...base } = call;
+  const prompt = withClaudeToolIds(call.prompt);
   return {
     ...base,
-    ...(d.api === 'openai' ? {} : { prompt: withCacheBreakpoints(withClaudeToolIds(call.prompt)) }),
+    prompt: d.api === 'openai' ? prompt : withCacheBreakpoints(prompt),
     ...(options.maxOutputTokens !== undefined ? { maxOutputTokens: Math.max(options.maxOutputTokens, CLAUDE_MIN_OUTPUT_TOKENS) } : {}),
     ...(options.toolChoice?.type === 'required' ? { toolChoice: { type: 'auto' } } : {}),
   };

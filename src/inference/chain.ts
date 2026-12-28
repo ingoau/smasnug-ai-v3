@@ -111,122 +111,117 @@ export class ModelChain<C extends Candidate> implements LanguageModelV4 {
   }
 
   /**
-   * What to try for one call: the current model, the ones after it, then the ones before it. Those cooling down (also
-   * one whose endpoint's budget ran out during this call) come last, soonest back first: better a long shot than none.
+   * Goes through the models for one call: the current one, the ones after it, then the ones before it. Those cooling
+   * down (also one whose endpoint's budget ran out during this call) come last, soonest back first: better a long shot
+   * than none. `attempt` throws only to give up on the call (it was aborted).
    */
-  private attempts(): { next(): C | undefined; more(): boolean } {
+  private async run<T>(attempt: (c: C, last: boolean) => Promise<Outcome<T>>): Promise<T> {
     const at = this.candidates.indexOf(this.current);
     const left = [...this.candidates.slice(at), ...this.candidates.slice(0, at)];
-    return {
-      more: () => left.length > 0,
-      next: () => {
-        if (!left.length) return undefined;
-        const now = Date.now();
-        const ready = left.findIndex((c) => skipUntil(c) <= now);
-        const i = ready >= 0 ? ready : left.reduce((best, c, j) => (skipUntil(c) < skipUntil(left[best]!) ? j : best), 0);
-        return left.splice(i, 1)[0];
-      },
+    const take = (): C | undefined => {
+      const now = Date.now();
+      const ready = left.findIndex((c) => skipUntil(c) <= now);
+      const i = ready >= 0 ? ready : left.reduce((best, c, j) => (skipUntil(c) < skipUntil(left[best]!) ? j : best), 0);
+      return left.splice(i, 1)[0];
     };
+    /** Still an answer (callers have something to say about it), if no other model has a better one. */
+    let refusal: { by: C; result: T } | undefined;
+    for (let c = take()!; ; ) {
+      const o = await attempt(c, !left.length);
+      if (o.kind === 'failed') noteFailure(c, o);
+      if (o.kind === 'refused') refusal ??= { by: c, result: o.result };
+      const next = o.kind === 'answered' ? undefined : take();
+      if (o.kind === 'failed' && (next || refusal)) o.discard?.();
+      if (next) {
+        if (o.kind === 'refused') log.warn({ modelId: c.model.modelId, provider: c.cooldowns.endpoint.provider, usage: o.usage }, 'model refused (content filter) before any output, trying the next one');
+        c = next;
+        continue;
+      }
+      const final = o.kind === 'answered' ? { by: c, result: o.result } : refusal;
+      if (final) {
+        this.answered = final.by;
+        return final.result;
+      }
+      if (o.result) return o.result;
+      throw (o as { error: unknown }).error;
+    }
   }
 
   async doGenerate(options: CallOptions): Promise<GenerateResult> {
-    const attempts = this.attempts();
     const deadline = Date.now() + (this.limitMs ?? Infinity);
-    for (let c = attempts.next()!; ; ) {
+    return this.run<GenerateResult>(async (c, last) => {
+      const full = c.timeoutMs * 2;
       // The last model may use all the time there is: the caller's own limit ends it.
-      const share = attempts.more() ? (deadline - Date.now()) * LIMIT_SHARE : Infinity;
-      const dog = new Watchdog(c.model.modelId, { totalMs: Math.min(c.timeoutMs * 2, share) }, options.abortSignal);
-      let result: GenerateResult;
+      const share = last ? Infinity : (deadline - Date.now()) * LIMIT_SHARE;
+      const dog = new Watchdog(c.model.modelId, { totalMs: Math.min(full, share) }, options.abortSignal);
       try {
-        result = await dog.race(c.model.doGenerate({ ...options, abortSignal: dog.signal }));
-      } catch (err) {
-        if (aborted(options)) throw err;
-        noteFailure(c, err);
-        const next = attempts.next();
-        if (!next) throw err;
-        c = next;
-        continue;
+        const result = await dog.race(c.model.doGenerate({ ...options, abortSignal: dog.signal }));
+        const refused = result.finishReason?.unified === 'content-filter' && !result.content.some((p) => OUTPUT_CONTENT.has(p.type));
+        return refused && !aborted(options) ? { kind: 'refused', result, usage: result.usage } : { kind: 'answered', result };
+      } catch (error) {
+        if (aborted(options)) throw error;
+        return { kind: 'failed', error, hurried: share < full && error instanceof ModelTimeout };
       } finally {
         dog.stop();
       }
-      if (result.finishReason?.unified === 'content-filter' && !result.content.some((p) => OUTPUT_CONTENT.has(p.type)) && !aborted(options)) {
-        const next = attempts.next();
-        if (next) {
-          noteRefusal(c, result.usage);
-          c = next;
-          continue;
-        }
-      }
-      this.answered = c;
-      return result;
-    }
+    });
   }
 
   async doStream(options: CallOptions): Promise<StreamResult> {
-    const attempts = this.attempts();
-    for (let c = attempts.next()!; ; ) {
+    return this.run<StreamResult>(async (c) => {
       const dog = new Watchdog(c.model.modelId, { silentMs: c.timeoutMs, totalMs: c.timeoutMs * THINKING_FACTOR }, options.abortSignal);
       let reader: ReadableStreamDefaultReader<StreamPart> | undefined;
-      let next: C | undefined;
       try {
-        const { model } = c;
-        const result = await dog.race(onBytesDuring(dog.alive, () => model.doStream({ ...options, abortSignal: dog.signal })));
-        reader = result.stream.getReader();
+        const opened = await dog.race(onBytesDuring(dog.alive, () => c.model.doStream({ ...options, abortSignal: dog.signal })));
+        const rest = (reader = opened.stream.getReader());
         // Hold back preamble parts until output starts, so a stream that errors first can be swapped out.
         const held: StreamPart[] = [];
-        let failed = false;
         for (;;) {
-          const { done, value: part } = await dog.race(reader.read());
-          if (done) break;
-          if (part.type === 'error' && !aborted(options)) {
-            failed = true;
-            noteFailure(c, part.error);
-            next = attempts.next();
-          } else if (part.type === 'finish' && part.finishReason?.unified === 'content-filter' && !aborted(options)) {
-            next = attempts.next();
-            if (next) noteRefusal(c, part.usage);
+          const { done, value: part } = await dog.race(rest.read());
+          if (!done) held.push(part);
+          if (!done && PREAMBLE.has(part.type)) {
+            dog.alive();
+            continue;
           }
-          if (next) break;
-          held.push(part);
-          if (!PREAMBLE.has(part.type)) break;
-          dog.alive();
+          const result = { ...opened, stream: resume(held, rest) };
+          if (!done && !aborted(options)) {
+            if (part.type === 'error') return { kind: 'failed', error: part.error, result, discard: () => void rest.cancel().catch(() => {}) };
+            if (part.type === 'finish' && part.finishReason?.unified === 'content-filter') return { kind: 'refused', result, usage: part.usage };
+          }
+          return { kind: 'answered', result };
         }
-        if (!next) {
-          if (!failed) this.answered = c;
-          return { ...result, stream: resume(held, reader) };
-        }
-        reader.cancel().catch(() => {});
-      } catch (err) {
+      } catch (error) {
         reader?.cancel().catch(() => {});
-        if (aborted(options)) throw err;
-        noteFailure(c, err);
-        next = attempts.next();
-        if (!next) throw err;
+        if (aborted(options)) throw error;
+        return { kind: 'failed', error };
       } finally {
         dog.stop();
       }
-      c = next;
-    }
+    });
   }
 }
+
+/** What came of asking one model. */
+type Outcome<T> =
+  | { kind: 'answered'; result: T }
+  /**
+   * The provider's safety filter refused the call before it said anything (Anthropic's `refusal` stop reason, mapped to
+   * `content-filter`). Not a provider failure, so no cooldown: the next model (another provider, or another model
+   * family) gets a try.
+   */
+  | { kind: 'refused'; result: T; usage?: unknown }
+  /** `result`: a stream that opened, then said it failed. `hurried`: it ran out of its share of the caller's time limit. */
+  | { kind: 'failed'; error: unknown; result?: T; discard?: () => void; hurried?: boolean };
 
 function aborted(options: CallOptions): boolean {
   return options.abortSignal?.aborted === true;
 }
 
-function noteFailure(c: Candidate, err: unknown): void {
-  const f = classifyModelError(err);
-  const message = typeof (err as Error)?.message === 'string' ? (err as Error).message : errorText(err);
-  c.cooldowns[f.scope].note(f, { modelId: c.model.modelId, status: errorStatus(err), err: message.slice(0, 300) });
-}
-
-/**
- * The provider's safety filter refused the call before it said anything (Anthropic's `refusal` stop reason, mapped
- * to `content-filter`). Not a provider failure, so no cooldown: the next model (another provider, or another model
- * family) gets a try.
- */
-function noteRefusal(c: Candidate, usage?: unknown): void {
-  log.warn({ modelId: c.model.modelId, provider: c.cooldowns.endpoint.provider, usage }, 'model refused (content filter) before any output, trying the next one');
+function noteFailure(c: Candidate, { error, hurried }: { error: unknown; hurried?: boolean }): void {
+  const f = classifyModelError(error);
+  const message = typeof (error as Error)?.message === 'string' ? (error as Error).message : errorText(error);
+  // Too slow for one small job says little about the model: no cooldown, which would take it away from the agents too.
+  c.cooldowns[f.scope].note(hurried ? { ...f, until: Date.now() } : f, { modelId: c.model.modelId, status: errorStatus(error), err: message.slice(0, 300) });
 }
 
 /** The parts already read, then the rest of the stream. */
