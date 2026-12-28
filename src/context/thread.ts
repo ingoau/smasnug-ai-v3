@@ -16,14 +16,15 @@ import { isCodeChannel } from '../features/code-channels/store.js';
 import type { StoredMessage } from '../core/types.js';
 import { log } from '../log.js';
 import type { TurnTiming } from '../core/timing.js';
-import { authorLabel, authorsMostRecentFirst, compareTs, formatMessages, formatThread, userIdsIn, type FormatEnv, type RenderMsg } from './format.js';
+import { authorLabel, compareTs, formatMessages, formatThread, mentionedIn, mentionsMostRecentFirst, peopleIn, userIdsIn, type FormatEnv, type RenderMsg } from './format.js';
 import { estimateRenderedChars } from '../tools/paging.js';
 import { loadThreadSummary, requestThreadSummary } from './summary.js';
 import { planHistoryWindow, type HistoryWindow } from './window.js';
 import { wantsChannelBackground } from './channel-background.js';
 import { registerSlackFiles } from '../files/store.js';
 import { fetchConversationHistory, fetchHistoryAfter, fetchHistoryBefore, fetchReplies, fromStored, storeMessages } from './slack-messages.js';
-import { getUserNames } from './users.js';
+import { peopleNote } from './people.js';
+import { getUserInfos, namesOf, type UserInfo } from './users.js';
 
 export interface RenderedThreadContext {
   /**
@@ -40,7 +41,11 @@ export interface RenderedThreadContext {
   channelContext: string;
   /** The turn's new messages rendered the same way. */
   newMessages: string;
-  /** Human authors of the shown thread messages + new messages, most recent first, unique (bots excluded). */
+  /**
+   * Who the turn involves, most relevant first, unique: people @mentioned in the new messages, the authors of the
+   * shown thread messages + new messages (bots excluded), people mentioned earlier in the shown thread, then anyone
+   * only the thread summary names. Mentioned ids can be bots: the renderer leaves those out.
+   */
   participantIds?: string[];
   /**
    * Facts about the thread itself (renderThreadFacts): who started it and when, how many replies it has in total
@@ -198,14 +203,14 @@ async function loadChannelContext(thread: ThreadRow): Promise<RenderMsg[]> {
   return [...before, ...after];
 }
 
-/** Build the FormatEnv for a set of messages: user names, file ids (registered now), bot identity. */
-export async function formatEnvFor(threadId: string, msgs: RenderMsg[], maxChars = HISTORY_CHARS): Promise<FormatEnv> {
-  const [names, files, self] = await Promise.all([
-    getUserNames(userIdsIn(msgs)),
+/** Build the FormatEnv for a set of messages: user names, file ids (registered now), bot identity. `people`: the profiles behind the names. */
+export async function formatEnvFor(threadId: string, msgs: RenderMsg[], maxChars = HISTORY_CHARS): Promise<FormatEnv & { people: Map<string, UserInfo> }> {
+  const [people, files, self] = await Promise.all([
+    getUserInfos(userIdsIn(msgs)),
     registerSlackFiles(threadId, msgs),
     getBotIdentity().catch(() => undefined),
   ]);
-  return { names, files, self: { ...self, name: env.BOT_DISPLAY_NAME }, maxChars };
+  return { names: namesOf(people), files, self: { ...self, name: env.BOT_DISPLAY_NAME }, maxChars, people };
 }
 
 /**
@@ -268,13 +273,21 @@ export async function renderThreadContext(threadId: string, opts: { newMessageTs
     shownReplies: sel.replies.length + newMsgs.filter((m) => m.ts !== thread.threadTs && !m.deleted).length,
     codeChannel: codeChannelRoot,
   });
+  const shownSummary = summary && sel.summarised > 0 ? summary.summary : undefined;
+  const conversation = [...(sel.parent ? [sel.parent] : []), ...sel.replies, ...newMsgs];
   return {
     threadFacts,
     history: formatThread(sel, fenv),
-    ...(summary && sel.summarised > 0 ? { summary: summary.summary } : {}),
+    ...(shownSummary ? { summary: shownSummary } : {}),
     channelContext: formatMessages(channelMsgs, { ...fenv, maxChars: CHANNEL_CHARS }),
     newMessages: formatMessages(newMsgs, { ...fenv, maxChars: NEW_CHARS }),
-    participantIds: authorsMostRecentFirst([...(sel.parent ? [sel.parent] : []), ...sel.replies, ...newMsgs]),
+    participantIds: [
+      ...new Set([
+        ...mentionsMostRecentFirst(newMsgs),
+        ...peopleIn(conversation),
+        ...mentionedIn(shownSummary ?? ''),
+      ]),
+    ],
   };
 }
 
@@ -306,9 +319,10 @@ export async function renderMessages(threadId: string, ts: string[]): Promise<st
   return formatMessages(msgs, fenv);
 }
 
-/** Render raw Slack API messages (read_thread / read_channel) in the context format; registers their files. */
+/** Render raw Slack API messages (read_thread / read_channel) in the context format, then who they involve; registers their files. */
 export async function renderRawMessages(threadId: string, msgs: RenderMsg[]): Promise<string> {
   await ensureThread(threadId);
   const fenv = await formatEnvFor(threadId, msgs, READ_CHARS);
-  return formatMessages(msgs, fenv);
+  const body = formatMessages(msgs, fenv);
+  return `${body}${peopleNote(peopleIn(msgs, body), fenv.people)}`;
 }

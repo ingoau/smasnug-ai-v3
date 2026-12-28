@@ -12,10 +12,11 @@ import { registerTool, type ToolContext } from '../core/tools.js';
 import { getBotIdentity, SlackBusyError } from '../core/slack.js';
 import { recordModelUsage } from '../features/guard.js';
 import { slotModel } from '../inference/index.js';
-import { annotateTsDates, formatMessage, personRef, userIdsIn, type FormatEnv, type RenderMsg } from '../context/format.js';
+import { annotateTsDates, formatMessage, mentionedIn, peopleIn, personRef, userIdsIn, type FormatEnv, type RenderMsg } from '../context/format.js';
 import { fetchReplies } from '../context/slack-messages.js';
 import { isCodeChannelRoot } from '../core/events.js';
-import { getUserNames } from '../context/users.js';
+import { peopleNote, renderResultPeople } from '../context/people.js';
+import { getUserInfos, namesOf, type UserInfo } from '../context/users.js';
 import { log } from '../log.js';
 import { byFilePriority, registerExternalFiles } from '../files/store.js';
 import { contextFileLabel } from '../files/format.js';
@@ -42,6 +43,8 @@ interface LoadedThread {
 
 /** Files listed under the answer at most (the newest). */
 const MAX_LISTED_FILES = 15;
+/** People with pronouns or a title given to the answering model (whole threads have more than a page). */
+const MAX_THREAD_PEOPLE = 40;
 
 async function loadThread(ctx: ToolContext, permalink: string | undefined): Promise<LoadedThread | { error: string }> {
   const slack = slackWaitOpts(ctx);
@@ -78,15 +81,16 @@ async function renderTranscript(
   ctx: ToolContext,
   t: LoadedThread,
   slack: SlackWaitOpts,
-): Promise<{ text: string; shown: number; omitted: number; files: string[] }> {
+): Promise<{ text: string; shown: number; omitted: number; files: string[]; people: Map<string, UserInfo> }> {
   const newestFirst = [...t.msgs].reverse();
   // The root (always in the transcript) first, then newest; capped like the other reads (also the current thread,
   // whose files are mostly registered already).
-  const [names, self, files] = await Promise.all([
-    getUserNames(userIdsIn(t.msgs), slack),
+  const [people, self, files] = await Promise.all([
+    getUserInfos(userIdsIn(t.msgs), slack),
     getBotIdentity().catch(() => undefined),
     registerExternalFiles(ctx.threadId, byFilePriority(t.msgs, [t.rootTs]), t.source ? { sourceChannelId: t.source.channelId, sourcePublic: t.source.public } : {}),
   ]);
+  const names = namesOf(people);
   const fenv: FormatEnv = { names, files, self: { ...self, name: env.BOT_DISPLAY_NAME }, maxChars: limits.askThreadMessageTokens * 4 };
   const lines = t.msgs.filter((m) => !m.deleted).map((m) => ({ ts: m.ts, line: formatMessage({ ...m, replyCount: undefined }, fenv) }));
   const listed: string[] = [];
@@ -98,7 +102,7 @@ async function renderTranscript(
       if (cf && listed.length < MAX_LISTED_FILES) listed.push(`- ${contextFileLabel(cf, from)} (ts ${m.ts})`);
     }
   }
-  return { ...fitThread(lines, t.rootTs, limits.askThreadMaxTokens * 4), files: listed };
+  return { ...fitThread(lines, t.rootTs, limits.askThreadMaxTokens * 4), files: listed, people };
 }
 
 registerTool({
@@ -130,7 +134,7 @@ registerTool({
           const res = await generateText({
             model: llm.model,
             system: askThreadSystemPrompt(),
-            prompt: askThreadUserPrompt({ question, where: t.where, transcript: transcript.text }),
+            prompt: askThreadUserPrompt({ question, where: t.where, transcript: transcript.text, people: renderResultPeople(peopleIn(t.msgs, transcript.text), transcript.people, MAX_THREAD_PEOPLE) }),
             providerOptions: llm.options(),
             maxOutputTokens: MAX_OUTPUT_TOKENS,
             maxRetries: 1,
@@ -150,7 +154,7 @@ registerTool({
           const fileList = transcript.files.length
             ? ['', 'Files in that thread, newest first (read_file / ask_file to open, reply(files) to post, sandbox_import in a sandbox):', ...transcript.files]
             : [];
-          return untrusted('ask_thread answer', [head, ...(t.hint ? [t.hint] : []), '', answer, ...fileList].join('\n'));
+          return untrusted('ask_thread answer', `${[head, ...(t.hint ? [t.hint] : []), '', answer, ...fileList].join('\n')}${peopleNote(mentionedIn(answer), transcript.people)}`);
         } catch (err) {
           log.warn({ err, threadId: ctx.threadId }, 'ask_thread failed');
           return `ask_thread failed (${errMsg(err)}). Use read_thread / read_public_thread instead.`;

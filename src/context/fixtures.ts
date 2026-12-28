@@ -103,7 +103,7 @@ export function fixtureHistory(threadTs = FIX_THREAD_TS) {
 export const FIX_USERS: Record<string, any> = {
   U0INGO: { id: 'U0INGO', name: 'ingo', real_name: 'Ingo Wolf', tz: 'Europe/Berlin', tz_offset: 7200, is_bot: false, profile: { display_name: 'Ingo', real_name: 'Ingo Wolf', image_192: 'https://avatars.slack-edge.com/ingo_192.png' } },
   U0BOB: { id: 'U0BOB', name: 'bob', real_name: 'Bob Builder', tz: 'America/New_York', tz_offset: -14400, is_bot: false, profile: { display_name: '', real_name: 'Bob Builder', image_192: 'https://avatars.slack-edge.com/bob_192.png' } },
-  U0ALICE: { id: 'U0ALICE', name: 'alice', real_name: 'Alice', tz: 'Asia/Kolkata', tz_offset: 19800, is_bot: false, profile: { display_name: 'alice', image_192: 'https://avatars.slack-edge.com/alice_192.png' } },
+  U0ALICE: { id: 'U0ALICE', name: 'alice', real_name: 'Alice', tz: 'Asia/Kolkata', tz_offset: 19800, is_bot: false, profile: { display_name: 'alice', pronouns: 'she/her', image_192: 'https://avatars.slack-edge.com/alice_192.png' } },
 };
 
 /** A fake handler serving the fixture thread/history/users for FIX_CHANNEL. */
@@ -259,6 +259,9 @@ export function havenFixtureHandler(opts: { onRepliesCall?: (token: string, args
   return (method, args, token) => {
     if (method === 'search.messages' && /haven|canberra|jam|day 1|november|october/i.test(String(args.query))) {
       return { ok: true, query: args.query, messages: { total: 2, matches: havenSearchMatches() } };
+    }
+    if (method === 'users.info' && args.user === 'U0HVNKAI') {
+      return { ok: true, user: { id: 'U0HVNKAI', name: 'u0hvnkai', is_bot: false, profile: { display_name: 'User U0HVNKAI', pronouns: 'they/them', title: 'Organiser' } } };
     }
     if (args.channel !== HAVEN.channel) return undefined;
     if (method === 'conversations.info') return { ok: true, channel: { id: HAVEN.channel, name: HAVEN.channelName, is_channel: true, is_private: false, is_member: false } };

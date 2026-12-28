@@ -6,11 +6,12 @@ import { registerTool, STOPPED_TOOL_RESULT, type ToolContext } from '../core/too
 import { SlackBusyError, slackCall, slackErrorCode, untilAborted, type SlackPriority, type SlackWaitEvent } from '../core/slack.js';
 import { redis } from '../core/redis.js';
 import { takeLimit } from '../features/guard.js';
-import { personRef, renderSlackText, tsLabel, type RenderMsg } from '../context/format.js';
+import { mentionedIn, personRef, renderSlackText, tsLabel, type RenderMsg } from '../context/format.js';
 import { slackFileRefs } from '../context/normalize.js';
 import { registerExternalFiles } from '../files/store.js';
 import { contextFileLabel, sanitizeFileName, type ContextFile } from '../files/format.js';
-import { getUserNames } from '../context/users.js';
+import { peopleNote } from '../context/people.js';
+import { getUserInfos, namesOf } from '../context/users.js';
 import { isHiddenMessage } from '../pipeline/guidelines.js';
 import { log } from '../log.js';
 import { channelFromSlack } from './directory/fields.js';
@@ -513,12 +514,15 @@ registerTool({
     const search = async (query: string, sort: SearchSort | undefined, n: number, o: SearchOpts): Promise<string> => {
       const { matches: pub, skipped } = await searchPublicMatches(query, sort, o);
       if (!pub.length) return withBudget(`No public-channel results for "${query}".`, skipped, n);
-      const names = await getUserNames(searchUserIds(pub), { priority: o.priority, maxWaitMs: o.maxWaitMs, onWait: o.onWait, signal: o.signal });
+      const infos = await getUserInfos(searchUserIds(pub), { priority: o.priority, maxWaitMs: o.maxWaitMs, onWait: o.onWait, signal: o.signal });
+      const names = namesOf(infos);
       // Files get ids only on the results that fit the output (a first pass with placeholders says which).
       const fits = formatSearchMatches(pub, names, MAX_OUTPUT_CHARS, new Map()).shown;
       const files = await registerSearchFiles(ctx.threadId, pub.slice(0, fits));
       const { text, shown } = formatSearchMatches(pub, names, MAX_OUTPUT_CHARS, files);
-      return withBudget(untrusted('slack search', `Results for "${query}" (${shown} shown, public channels only):\n${text}`), skipped, n);
+      // Everyone the shown results name (authors and mentions), once each however many results they're in.
+      const body = `Results for "${query}" (${shown} shown, public channels only):\n${text}${peopleNote(mentionedIn(text), infos)}`;
+      return withBudget(untrusted('slack search', body), skipped, n);
     };
     // A subagent run's background queue: a search that can't get a slot soon is queued there instead of stalling the step.
     const defer = ctx.role === 'child' && typeof ctx.extras[SEARCH_DEFER_EXTRA] === 'function' ? (ctx.extras[SEARCH_DEFER_EXTRA] as DeferFn) : undefined;

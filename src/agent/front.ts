@@ -6,9 +6,9 @@ import { filesCreatedByRuns } from '../files/store.js';
 import { fileListingLine } from '../files/format.js';
 import { appendEvent, parseThreadId, threadTsArg } from '../core/events.js';
 import { getBotIdentity, slackCall, userbotConfigured } from '../core/slack.js';
-import { getUserInfo, type UserInfo } from '../context/users.js';
+import { getUserInfo, getUserInfos, type UserInfo } from '../context/users.js';
 import { getConversationInfo, renderConversation } from '../context/conversation.js';
-import { formatUtcNow, pickParticipantIds, privilegesLine, profileText, renderParticipants, speakerDetailLines } from '../context/people.js';
+import { formatUtcNow, MAX_PARTICIPANTS, pickParticipantIds, privilegesLine, profileText, renderParticipants, speakerDetailLines } from '../context/people.js';
 import { EXTRAS } from '../tools/extras.js';
 import { toolsFor } from '../core/tools.js';
 import type { StoredMessage, TurnRow } from '../core/types.js';
@@ -94,6 +94,9 @@ const MAX_STEPS = 12;
 /** How often a running turn checks for `!stop` between step boundaries (the check is one Redis GET). */
 export const STOP_POLL_MS = 500;
 
+/** Longest rate-limit wait for a participant's users.info (only for a missing or day-old profile): past it, the stale one or none. */
+const PARTICIPANT_LOOKUP_WAIT_MS = 1000;
+
 /** Per-section token budgets for the prompt. */
 export const BUDGET = {
   workspaceFacts: 1500,
@@ -106,7 +109,7 @@ export const BUDGET = {
   threadSummary: limits.threadSummaryMaxTokens + 200,
   newMessages: 8000,
   inbox: 8000,
-  participants: 400,
+  participants: 900,
   synthesis: 12000,
 } as const;
 
@@ -184,16 +187,15 @@ async function speakerInfo(userId: string): Promise<Speaker> {
 }
 
 /**
- * Other people active in the thread (most recent first; not the speaker, not the bot), one line each from the
- * cached users.info lookups, run in parallel. A failed lookup just leaves that person out.
+ * Other people in or mentioned in the thread (most relevant first; not the speaker, not the bot), one line each from
+ * the workspace directory (one batch lookup). A failed lookup just leaves that person out. Looks up more ids than it
+ * lists, so bots and deactivated accounts don't use up places.
  */
-export async function renderParticipantsSection(ids: string[] | undefined, speakerId: string, selfUserId?: string): Promise<string> {
-  const pick = pickParticipantIds(ids ?? [], [speakerId, selfUserId]);
+export async function renderParticipantsSection(ids: string[] | undefined, speakerId: string, now: Date, selfUserId?: string): Promise<string> {
+  const pick = pickParticipantIds(ids ?? [], [speakerId, selfUserId], MAX_PARTICIPANTS * 2);
   if (!pick.length) return '';
-  const infos = await Promise.all(
-    pick.map((id) => getUserInfo(id).catch((err) => (log.warn({ err, userId: id }, 'participant lookup failed'), null))),
-  );
-  return renderParticipants(infos);
+  const infos = await getUserInfos(pick, { maxWaitMs: PARTICIPANT_LOOKUP_WAIT_MS });
+  return renderParticipants(pick.map((id) => infos.get(id)), now);
 }
 
 /**
@@ -421,14 +423,14 @@ async function buildTurnMessage(
     timing.span('ctx_quota', () => userQuotaStates(turn.authorId)).catch((err) => (log.debug({ err }, 'userQuotaStates failed'), [])),
     renderHereSection(codeChannels).catch((err) => (log.warn({ err }, 'renderHereSection failed'), '')),
   ]);
+  const now = new Date();
   const [participants, rules] = await Promise.all([
     timing
-      .span('ctx_participants', () => renderParticipantsSection(ctx.participantIds, turn.authorId, self?.userId))
+      .span('ctx_participants', () => renderParticipantsSection(ctx.participantIds, turn.authorId, now, self?.userId))
       .catch((err) => (log.warn({ err }, 'renderParticipants failed'), '')),
     // Channel rules + who asked not to be pinged (features/memory/rules.ts).
     renderTurnRules(channelId, [turn.authorId, ...(ctx.participantIds ?? [])]).catch((err) => (log.warn({ err }, 'renderTurnRules failed'), '')),
   ]);
-  const now = new Date();
   const parts: string[] = [];
   // Per-turn facts live here, never in the system prompt (it must stay byte-identical for prompt caching). Ordered
   // from most to least stable so consecutive turns share the longest prefix: the thread (append-only between
@@ -474,7 +476,7 @@ async function buildTurnMessage(
     section(
       'participants',
       clipTokens(participants, BUDGET.participants, 'head', 'more participants not listed'),
-      ' note="Other people active in this thread, most recent first. Profile fields are user-written."',
+      ' note="Other people who posted or are mentioned in this thread. Profile fields are user-written."',
     ),
   );
   if (session?.isDm) parts.push(section('session', renderSessionNote(session)));

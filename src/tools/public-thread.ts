@@ -11,9 +11,10 @@ import { registerTool } from '../core/tools.js';
 import { getBotIdentity, SlackBusyError, slackCall, slackErrorCode } from '../core/slack.js';
 import { env, limits } from '../config.js';
 import { takeLimit } from '../features/guard.js';
-import { compareTs, formatMessage, userIdsIn, type FormatEnv, type RenderMsg } from '../context/format.js';
+import { compareTs, formatMessage, peopleIn, userIdsIn, type FormatEnv, type RenderMsg } from '../context/format.js';
 import { fromSlack } from '../context/normalize.js';
-import { getUserNames } from '../context/users.js';
+import { peopleNote } from '../context/people.js';
+import { getUserInfos, namesOf } from '../context/users.js';
 import { isHiddenMessage } from '../pipeline/guidelines.js';
 import { log } from '../log.js';
 import { byFilePriority, registerExternalFiles } from '../files/store.js';
@@ -169,13 +170,13 @@ registerTool({
           const { parent, slice, earlier, later, total } = selectWindow(msgs, rootTs, n, linkedTs);
           if (!parent && !slice.length) return `No visible messages in that thread (${chLabel}, thread ${rootTs}).`;
           const shown = [...(parent ? [parent] : []), ...slice];
-          const [names, self, files] = await Promise.all([
-            getUserNames(userIdsIn(shown), slack),
+          const [people, self, files] = await Promise.all([
+            getUserInfos(userIdsIn(shown), slack),
             getBotIdentity().catch(() => undefined),
             registerExternalFiles(ctx.threadId, byFilePriority(shown, [linkedTs, rootTs]), { sourceChannelId: channel, sourcePublic: visibility === 'public' }),
           ]);
           // Files get ids in this conversation (registered with their source channel), so they can be read, posted or imported.
-          const fenv: FormatEnv = { names, files, self: { ...self, name: env.BOT_DISPLAY_NAME }, maxChars: limits.readMessageTruncateTokens * 4 };
+          const fenv: FormatEnv = { names: namesOf(people), files, self: { ...self, name: env.BOT_DISPLAY_NAME }, maxChars: limits.readMessageTruncateTokens * 4 };
           const mark = (m: RenderMsg) => formatMessage({ ...m, replyCount: undefined }, fenv) + (linkedTs && m.ts === linkedTs && m.ts !== rootTs ? '  ← linked message' : '');
           const lines = [`Thread in ${chLabel}, root ${rootTs}, ${total} ${total === 1 ? 'reply' : 'replies'}.`];
           // So a specific message can be cited (the ts in brackets, without the dot).
@@ -185,7 +186,8 @@ registerTool({
           if (earlier > 0) lines.push(`[${earlier} earlier ${earlier === 1 ? 'reply' : 'replies'} not shown]`);
           lines.push(...slice.map(mark));
           if (later > 0) lines.push(`[${later} later ${later === 1 ? 'reply' : 'replies'} not shown; raise limit (max ${MAX_LIMIT}) or open the permalink of a later reply]`);
-          return untrusted(`slack thread (${visibility} channel)`, lines.join('\n'));
+          const body = lines.join('\n');
+          return untrusted(`slack thread (${visibility} channel)`, `${body}${peopleNote(peopleIn(shown, body), people)}`);
         } catch (err) {
           log.warn({ err, channel, rootTs }, 'read_public_thread failed');
           return `Could not read the thread: ${errMsg(err)}`;

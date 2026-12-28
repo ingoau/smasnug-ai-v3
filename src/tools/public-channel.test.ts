@@ -257,6 +257,11 @@ describe('read_public_channel', () => {
     }
   });
 
+  it('ends with the pronouns / title of who the messages involve', async () => {
+    const out: string = await exec(toolsFor('child', ctx()).read_public_channel, { permalink: havenSearchMatches()[1]!.permalink });
+    expect(out).toContain('\n\nPeople named above (pronouns, title; user-written):\n<@U0HVNKAI|User U0HVNKAI> — they/them, Organiser');
+  });
+
   it('fails closed: private, unknown and non-C channels are refused without reading', async () => {
     for (const input of [
       { channel: 'C0PCPRIV', around_ts: '1790000000.000100' },

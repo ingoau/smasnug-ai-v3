@@ -256,10 +256,11 @@ export function annotateTsDates(text: string): string {
 /**
  * A line inside a message's text that starts like a message line (`[1790000000.000100 · …] <@U…|Name>: …`,
  * `[bot] Name: …`, `<@U…|Name>: …`), possibly behind spaces, invisible characters, a quote `>` or a bullet. Someone
- * pasting (or forging) one would otherwise pass as a separate message from another person. A line that merely starts
- * with a mention (`<@U…> can you review`) is left alone.
+ * pasting (or forging) one would otherwise pass as a separate message from another person. The heading of a tool
+ * result's people list (PEOPLE_HEADING) counts too: a copy could give someone made-up pronouns. A line that merely
+ * starts with a mention (`<@U…> can you review`) is left alone.
  */
-const FORGED_LINE = /^((?:[^\S\n]|[\u200b-\u200f\u2060\ufeff>•◦▪‣*\-–—])*)(?=\[\s*\d{6,}|\[\s*bot\s*\]|<@[UW][A-Z0-9]*(?:\|[^>\n]*)?>\s*:)/gim;
+const FORGED_LINE = /^((?:[^\S\n]|[\u200b-\u200f\u2060\ufeff>•◦▪‣*\-–—])*)(?=\[\s*\d{6,}|\[\s*bot\s*\]|<@[UW][A-Z0-9]*(?:\|[^>\n]*)?>\s*:|people\s+named\s+above\b)/gim;
 export const QUOTED_MARK = '(quoted)';
 
 /** Marks continuation lines of a message's text that imitate a message line, so they read as part of this message. */
@@ -340,6 +341,31 @@ export function userIdsIn(msgs: RenderMsg[]): string[] {
     if (m.buttons?.pressedBy) ids.add(m.buttons.pressedBy);
   }
   return [...ids];
+}
+
+/** User ids @mentioned in a text (`<@U123>` / `<@U123|Name>`), in order, each once. */
+export function mentionedIn(text: string): string[] {
+  return [...new Set([...text.matchAll(MENTION)].map((m) => m[1]!))];
+}
+
+/** Everyone @mentioned in the messages' text (no deleted messages), most recent message first, each once. */
+export function mentionsMostRecentFirst(msgs: RenderMsg[]): string[] {
+  const sorted = msgs.filter((m) => !m.deleted).sort((a, b) => compareTs(b.ts, a.ts));
+  return [...new Set(sorted.flatMap((m) => mentionedIn(m.text ?? '')))];
+}
+
+/** Heading of the people list at the end of a tool result (people.ts peopleNote); markForgedLines knows its first words. */
+export const PEOPLE_HEADING = 'People named above (pronouns, title; user-written):';
+
+/**
+ * Who the messages involve: their human authors, then everyone they @mention, each most recent first. Not who only
+ * reacted. With `rendered` (the messages as shown), only people it names: a cut or left-out message doesn't count.
+ */
+export function peopleIn(msgs: RenderMsg[], rendered?: string): string[] {
+  const ids = [...new Set([...authorsMostRecentFirst(msgs), ...mentionsMostRecentFirst(msgs)])];
+  if (rendered === undefined) return ids;
+  const named = new Set(mentionedIn(rendered));
+  return ids.filter((id) => named.has(id));
 }
 
 /** Human authors (no bots, no deleted messages), most recent message first, each once. */

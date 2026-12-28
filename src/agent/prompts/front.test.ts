@@ -88,7 +88,8 @@ describe('frontSystemPrompt delegation and scope rules', () => {
 
   it('does not ping people who are not already in the thread unless asked to contact them', () => {
     expect(p).toMatch(/Don't ping people who aren't already in this thread unless the speaker explicitly asks you to contact them/);
-    expect(p).toMatch(/People: write their plain name by default/);
+    expect(p).toMatch(/People: write their plain display name by default/);
+    expect(p).toMatch(/not the full name from <participants> unless the speaker asks for it/);
     expect(p).toMatch(/People from search results, the directory, profiles or other threads are always plain names/);
     expect(p).toMatch(/send_message only when the speaker clearly asks/);
     expect(p).toMatch(/never @channel\/@here\/@everyone or group pings/);

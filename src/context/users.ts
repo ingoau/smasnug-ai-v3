@@ -159,7 +159,10 @@ export async function getUserInfos(ids: string[], opts: UserLookupOpts = {}): Pr
 
 /** Names for many users at once (see getUserInfos). */
 export async function getUserNames(ids: string[], opts: UserLookupOpts = {}): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
-  for (const [id, info] of await getUserInfos(ids, opts)) out.set(id, info.name);
-  return out;
+  return namesOf(await getUserInfos(ids, opts));
+}
+
+/** userId → display name, for a FormatEnv. */
+export function namesOf(infos: Map<string, UserInfo>): Map<string, string> {
+  return new Map([...infos].map(([id, info]) => [id, info.name]));
 }

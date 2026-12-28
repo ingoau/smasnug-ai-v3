@@ -141,6 +141,37 @@ describe('renderThreadContext', () => {
   });
 });
 
+describe('renderThreadContext: participantIds', () => {
+  it('people mentioned in the new messages, then authors, then earlier mentions, then anyone only the summary names', async () => {
+    const ch = `C${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+    const at = (i: number) => `${1790000000 + i}.000100`;
+    const id = threadIdOf(ch, at(0));
+    const add = (i: number, user: string, text: string, bot: string | null = null) =>
+      sql`insert into messages (channel_id, ts, thread_id, user_id, bot_id, text) values (${ch}, ${at(i)}, ${id}, ${user}, ${bot}, ${text})`;
+    await sql`insert into threads (id, channel_id, thread_ts, is_dm, backfilled) values (${id}, ${ch}, ${at(0)}, false, true)`;
+    try {
+      await add(0, 'U0INGO', 'where do we host it? cc <@U0EARLY>');
+      await add(1, 'U0HIDDEN', 'summarised reply'); // covered by the summary, which doesn't name them
+      await add(2, 'U0BOB', 'ask <@U0INGO>');
+      await add(3, 'U0APP', 'ping <@U0BYBOT>', 'B0APP');
+      await add(4, 'U0ALICE', '<@UBOT> can <@U0NEW> help?');
+      await sql`insert into thread_summaries (thread_id, summary, covered_ts, covered_count, oldest_message_at)
+        values (${id}, ${'- <@U0SUM|Sum> offered a venue, <@U0BOB|Bob> agreed'}, ${at(1)}, 1, now())`;
+      const ctx = await renderThreadContext(id, { newMessageTs: [at(4)] });
+      expect(ctx.summary).toContain('U0SUM');
+      expect(ctx.participantIds).toEqual(['UBOT', 'U0NEW', 'U0ALICE', 'U0BOB', 'U0INGO', 'U0BYBOT', 'U0EARLY', 'U0SUM']);
+
+      // Without a summary its people aren't listed; the reply it covered is shown again, so its author is.
+      await sql`delete from thread_summaries where thread_id = ${id}`;
+      const plain = await renderThreadContext(id, { newMessageTs: [at(4)] });
+      expect(plain.participantIds).toEqual(['UBOT', 'U0NEW', 'U0ALICE', 'U0BOB', 'U0HIDDEN', 'U0INGO', 'U0BYBOT', 'U0EARLY']);
+    } finally {
+      await sql`delete from messages where channel_id = ${ch}`;
+      await sql`delete from threads where channel_id = ${ch}`;
+    }
+  });
+});
+
 describe('renderThreadContext in a code channel', () => {
   it('backfills the :0 conversation from top-level history only, and gives its threads the conversation as background', async () => {
     const ch = `C${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
