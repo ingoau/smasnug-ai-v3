@@ -7,7 +7,7 @@
 import { generateText, type ModelMessage } from 'ai';
 import { redis } from '../core/redis.js';
 import { recordModelUsage } from '../features/guard.js';
-import { chatModel, MODELS, modelOptions } from '../models.js';
+import { slotModel } from '../inference/index.js';
 import { log } from '../log.js';
 import { fileKind, formatBytes, sanitizeFileName } from './format.js';
 import { loadImageForModel } from './images.js';
@@ -42,11 +42,12 @@ async function generateWithModel(input: DescribeInput): Promise<string> {
       },
     ];
   }
+  const llm = slotModel('files');
   const res = await generateText({
-    model: chatModel(MODELS.gate),
+    model: llm.model,
     system: describeFileSystemPrompt(),
     messages,
-    providerOptions: modelOptions({ effort: 'none' }),
+    providerOptions: llm.options({ effort: 'none' }),
     maxOutputTokens: 120,
     maxRetries: 1,
     abortSignal: AbortSignal.timeout(30_000),
@@ -54,7 +55,7 @@ async function generateWithModel(input: DescribeInput): Promise<string> {
   void recordModelUsage({
     userId: input.userId,
     threadId: input.threadId,
-    model: MODELS.gate,
+    model: llm.servedId,
     inputTokens: res.usage.inputTokens,
     outputTokens: res.usage.outputTokens,
     cachedInputTokens: res.usage.inputTokenDetails?.cacheReadTokens,

@@ -21,7 +21,7 @@ vi.hoisted(() => {
 });
 
 const h = vi.hoisted(() => ({ model: undefined as any, failFinish: false }));
-vi.mock('../models.js', async (orig) => ({ ...(await orig<typeof import('../models.js')>()), MODELS: { gate: 'mock', front: 'mock', child: 'mock-child' }, chatModel: () => h.model }));
+vi.mock('../inference/index.js', async (orig) => (await import('../testing/models.js')).mockSlots(await orig(), () => h.model, 'mock-child'));
 vi.mock('../pipeline/scheduler.js', () => ({ requestTurn: async () => 1 }));
 vi.mock('./subagents.js', async (orig) => {
   const real = await orig<typeof import('./subagents.js')>();

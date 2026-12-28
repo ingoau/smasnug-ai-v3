@@ -82,7 +82,7 @@ export interface ReplyTarget {
    */
   triggerTs?: string;
   /**
-   * The model that answered, when it was a fallback (e.g. "GPT-6 Luna" after every Claude tier failed): the footer then
+   * The model that answered, when it was a fallback (a `fallbackFooter` one in the models file, e.g. "GPT-6 Luna" when no Claude model could answer): the footer then
    * says so next to the response time. Null/unset: the configured model answered.
    */
   fallbackModel?: () => string | null;

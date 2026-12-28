@@ -63,7 +63,7 @@ describe.skipIf(!INTEGRATION)('background titles', () => {
     Q = await import('../core/queues.js');
     T.titleModel.generate = async (o) => {
       asked.push(o);
-      return { text: answer, inputTokens: 50, outputTokens: 5 };
+      return { text: answer, model: 'm', inputTokens: 50, outputTokens: 5 };
     };
   });
 

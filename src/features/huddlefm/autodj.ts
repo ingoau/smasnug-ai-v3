@@ -23,7 +23,7 @@ import { enqueue, QUEUE } from '../../core/queues.js';
 import { redis } from '../../core/redis.js';
 import { sql } from '../../db/index.js';
 import { log } from '../../log.js';
-import { chatModel, MODELS, modelOptions } from '../../models.js';
+import { slotModel } from '../../inference/index.js';
 import { checkEntry, recordModelUsage } from '../guard.js';
 import { sendCommand } from './client.js';
 import { grantLost } from './lifecycle.js';
@@ -130,16 +130,17 @@ async function topUp(session: DjSession, status: HfmMessage, room: number, jobKe
   const avoid = [trackLabel(nowPlaying), ...queue.map(trackLabel), ...session.played, ...session.picks].filter(Boolean);
   const conversation = await recentConversation(session.originThreadId);
 
+  const llm = slotModel('background');
   const res = await generateText({
-    model: chatModel(MODELS.child),
+    model: llm.model,
     instructions: PICKER_INSTRUCTIONS,
     prompt: pickerPrompt({ session, nowPlaying: trackLabel(nowPlaying), queue: queue.map((t) => `${trackLabel(t)}${t.automatic ? ' (autoplay)' : ''}`), conversation, count: room + limits.djAutoExtraCandidates }),
     output: Output.object({ schema: PickSchema, name: 'songs' }),
-    providerOptions: modelOptions({ effort: 'low' }),
+    providerOptions: llm.options({ effort: 'low' }),
     maxRetries: 1,
     abortSignal: AbortSignal.timeout(60_000),
   });
-  void recordModelUsage({ userId: session.requestedBy, model: MODELS.child, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens }).catch(() => {});
+  void recordModelUsage({ userId: session.requestedBy, model: llm.servedId, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens }).catch(() => {});
 
   const added: string[] = [];
   const seen = [...avoid];

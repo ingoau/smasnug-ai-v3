@@ -20,7 +20,7 @@ vi.hoisted(() => {
 });
 
 const h = vi.hoisted(() => ({ model: undefined as any, labels: [] as string[], threadId: '' }));
-vi.mock('../models.js', async (orig) => ({ ...(await orig<typeof import('../models.js')>()), MODELS: { gate: 'mock', front: 'mock', child: 'mock-child' }, chatModel: () => h.model }));
+vi.mock('../inference/index.js', async (orig) => (await import('../testing/models.js')).mockSlots(await orig(), () => h.model, 'mock-child'));
 vi.mock('../pipeline/scheduler.js', () => ({ requestTurn: async () => 1 }));
 // Every card render records the running run's label (what the card would show).
 vi.mock('./cards.js', async (orig) => ({

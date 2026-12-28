@@ -1,8 +1,8 @@
 /**
- * LIVE tests (real OpenRouter + internet; Slack still faked). Run: LIVE=1 pnpm vitest run src/tools/live.test.ts
+ * LIVE tests (real models from models.example.json + internet; Slack still faked). Run: LIVE=1 pnpm vitest run src/tools/live.test.ts
  * They answer the design doc's open questions:
  *  - web_search (Exa) returns results with highlights and source URLs (no model call);
- *  - GPT-6 Luna accepts images inside tool results (read_file);
+ *  - the front model accepts images inside tool results (read_file);
  *  - ask_file answers about an image (vision call) and a text file;
  *  - ask_thread answers from a (faked) thread with the children's model, citing ts and refusing injected instructions.
  */
@@ -15,7 +15,7 @@ import { sql } from '../db/index.js';
 import { redis } from '../core/redis.js';
 import { threadIdOf } from '../core/events.js';
 import { toolsFor } from '../core/tools.js';
-import { openrouter, MODELS } from '../models.js';
+import { slotModel } from '../inference/index.js';
 import { ensureThread } from '../context/thread.js';
 import { registerSlackFiles, createFile } from '../files/store.js';
 import { loadImageForModel } from '../files/images.js';
@@ -70,20 +70,22 @@ describe.skipIf(!LIVE)('live', () => {
     const heic = await readFile(path.join(import.meta.dirname, '__fixtures__/sample.heic'));
     await loadImageForModel((await fileStore.metadata(photo))!, { download: async () => heic });
 
-    for (const model of [MODELS.front]) {
+    {
       const tools = { read_file: toolsFor('child', ctx).read_file! };
+      const llm = slotModel('front');
       const r = await generateText({
-        model: openrouter(model, { reasoning: { effort: 'low' } }),
+        model: llm.model,
+        providerOptions: llm.options(),
         prompt: `Call read_file for ${dice} and ${photo}. Then answer in one line: what objects are in ${dice}, and what shape and colors are in ${photo}?`,
         tools,
         stopWhen: stepCountIs(3),
       });
-      console.info(`[live] ${model} → ${r.text}`);
+      console.info(`[live] ${llm.servedId} → ${r.text}`);
       expect(r.text).toMatch(/dice|die\b/i);
       expect(r.text).toMatch(/yellow/i);
       expect(r.text).toMatch(/blue/i);
     }
-    // The first read started a background description (gate model, reasoning off).
+    // The first read started a background description (`files` slot, reasoning off).
     await settleDescriptions();
     const desc = (await fileStore.metadata(dice))!.description;
     console.info('[live] description:', desc);

@@ -2,21 +2,24 @@
 
 Workspace Slack agent. Full spec: `docs/design.md` (read the sections relevant to your work).
 Traces + evals: `docs/evals.md`. Code sandboxes: `docs/sandbox.md`. Code channels: `docs/code-channels.md`.
-Vault (per-user credentials): `docs/vault.md`. MCP connectors: `docs/mcp-custom-connectors.md`.
+Models file: `docs/models.md`. Vault (per-user credentials): `docs/vault.md`. MCP connectors: `docs/mcp-custom-connectors.md`.
 
 ## Stack
 TypeScript (ESM, NodeNext — imports use `.js` suffix), Node 22+, pnpm. AI SDK v7 (`ai`, docs in
 `node_modules/ai/docs`), `@openrouter/ai-sdk-provider`, `@slack/web-api` + `@slack/socket-mode`, Postgres via
 `postgres` (camelCase transform on), Redis via `ioredis`, queues via BullMQ, zod, pino, vitest.
 
-Models (`MODEL_*`, `src/models.ts`): Claude Haiku 5.5 for gate fallback, front (effort low, `FRONT_REASONING_EFFORT`; every step
-must call a tool) and children (medium, `CHILD_REASONING_EFFORT`); Claude Sonnet 5.5 for children that have used a sandbox (from their next run). `chatModel()` tries
-Hack Club AI (`HACKCLUB_AI_KEY`, an OpenRouter proxy, free up to $3/day) → the Anthropic API (`ANTHROPIC_API_KEY`, $100/month
-credit) → `openai/gpt-6-luna` on OpenRouter (paid). A spent budget (402, a 429 mentioning the spending limit/top-up, Anthropic's
-"credit balance is too low") skips that provider until UTC midnight. Pass model settings as `providerOptions: modelOptions({...})`,
-never provider keys: each tier translates them (`adaptCall`). Web search (`src/tools/web-search.ts`): Hack Club's Exa proxy, then
+Models (`src/inference/`, `docs/models.md`): never name a model in code; ask for a slot (`front`, `child`, `sandbox`, `yesno`,
+`files`, `background`): `const llm = slotModel('child')`, then `model: llm.model`, `providerOptions: llm.options({...})` (never provider
+keys: `adaptCall` translates them per endpoint) and `recordModelUsage({ model: llm.servedId })`. One `llm` per job or agent run.
+The per-deployment models file (`MODELS_FILE`, default `models.json`, else `models.example.json`) says which models a slot uses, on which
+endpoints, what it falls back through, and its reasoning effort. By default: Claude Haiku 5.5 (Sonnet 5.5 for `sandbox`: children that have
+used a sandbox, from their next run) on Hack Club AI (`HACKCLUB_AI_KEY`, an OpenRouter proxy, free up to $3/day) → the Anthropic API
+(`ANTHROPIC_API_KEY`, $100/month credit) → `openai/gpt-6-luna` on OpenRouter (paid). A spent budget (402, a 429 mentioning the spending
+limit/top-up, Anthropic's "credit balance is too low") skips that endpoint until UTC midnight. Every front step must call a tool.
+Web search (`src/tools/web-search.ts`): Hack Club's Exa proxy, then
 Anthropic's web search tool, then Exa direct (`EXA_API_KEY`, optional). Live-test against Hack Club where possible; OpenRouter credit is limited.
-Relevance gate: `typesafe/jev-1.13` (a decisions model, OpenRouter's alpha Decisions API, ~0.45s, probability ≥ `GATE_THRESHOLD` 0.8 = respond); falls back to Luna on any error/timeout.
+Relevance gate: `typesafe/jev-1.13` (a decisions model, OpenRouter's alpha Decisions API, ~0.45s, probability ≥ `GATE_THRESHOLD` 0.8 = respond); falls back to the `yesno` slot on any error/timeout.
 
 Local infra: `docker compose up -d` (Postgres on 5433, Redis on 6380), `pnpm migrate`.
 Checks: `pnpm typecheck`, `pnpm test`. Full suite: `LIVE=1 INTEGRATION=1 pnpm vitest run --no-file-parallelism`.
@@ -44,7 +47,7 @@ TEST_REDIS_URL are set, `<test db>_<name>` + the test Redis db plus an offset (s
 - `src/core/tools.ts` — tool registry: `registerTool({ name, roles, build(ctx) })`, `toolsFor(role, ctx)`.
 - `src/core/actions.ts` — button/interaction registry by action_id prefix; App Home handler.
 - `src/core/events.ts` — `appendEvent(threadId, type, actor, payload)`, thread id helpers. Thread id = `${channel}:${thread_ts}`.
-- `src/core/queues.ts`, `src/core/redis.ts`, `src/core/types.ts`, `src/db/*`, `src/config.ts` (env + `limits`), `src/models.ts`.
+- `src/core/queues.ts`, `src/core/redis.ts`, `src/core/types.ts`, `src/db/*`, `src/config.ts` (env + `limits`), `src/inference/` (chat models by slot).
 - Schema: `src/db/migrations/001_init.sql`. Add new migrations as new files; never edit 001.
 
 ## Modules and owners

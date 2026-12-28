@@ -12,10 +12,10 @@
 import { createHash } from 'node:crypto';
 import { generateText, tool, type ModelMessage } from 'ai';
 import { z } from 'zod';
-import { env, limits } from '../config.js';
+import { limits } from '../config.js';
 import { registerTool, type ToolContext } from '../core/tools.js';
 import { recordModelUsage } from '../features/guard.js';
-import { chatModel, MODELS, modelOptions } from '../models.js';
+import { slotModel } from '../inference/index.js';
 import { log } from '../log.js';
 import { EXTRAS, getExtra } from '../tools/extras.js';
 import { errMsg, untrusted } from '../tools/util.js';
@@ -153,12 +153,12 @@ export async function readFile(ctx: ToolContext, fileId: string, offset = 0): Pr
 /** The answering call of ask_file (tests replace it). */
 export const fileAnswerer = {
   answer: async (o: { messages: ModelMessage[]; abortSignal: AbortSignal; ctx: ToolContext }): Promise<string> => {
-    const reasoningEffort = env.CHILD_REASONING_EFFORT !== 'default' ? env.CHILD_REASONING_EFFORT : null;
+    const llm = slotModel('files');
     const res = await generateText({
-      model: chatModel(MODELS.child),
+      model: llm.model,
       system: askFileSystemPrompt(),
       messages: o.messages,
-      providerOptions: modelOptions({ effort: reasoningEffort }),
+      providerOptions: llm.options(),
       maxOutputTokens: ASK_FILE_MAX_OUTPUT_TOKENS,
       maxRetries: 1,
       abortSignal: o.abortSignal,
@@ -166,7 +166,7 @@ export const fileAnswerer = {
     void recordModelUsage({
       userId: o.ctx.speakerId,
       threadId: o.ctx.threadId,
-      model: MODELS.child,
+      model: llm.servedId,
       inputTokens: res.usage.inputTokens,
       outputTokens: res.usage.outputTokens,
       cachedInputTokens: res.usage.inputTokenDetails?.cacheReadTokens,

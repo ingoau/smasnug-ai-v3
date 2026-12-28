@@ -4,7 +4,10 @@
  * db 9 on the same servers as `.env`) and forces SLACK_FAKE=1. Wired in `vitest.config.ts`.
  */
 import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
+
+const MODELS_EXAMPLE = fileURLToPath(new URL('../../models.example.json', import.meta.url));
 
 export const TEST_DB_NAME = 'smasnug_test';
 export const TEST_REDIS_DB = 9;
@@ -92,5 +95,6 @@ export function applyTestEnv(): void {
   process.env.DATABASE_URL = databaseUrl;
   process.env.REDIS_URL = redisUrl;
   process.env.SLACK_FAKE = '1';
+  process.env.MODELS_FILE = MODELS_EXAMPLE; // not this deployment's own models.json
   process.env.PRIVACY_CONSENT ||= 'off'; // tests that need it set privacySettings.required
 }

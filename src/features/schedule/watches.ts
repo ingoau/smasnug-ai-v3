@@ -21,7 +21,7 @@ import type { ToolContext } from '../../core/tools.js';
 import { getUserInfo, getUserNames } from '../../context/users.js';
 import { sql } from '../../db/index.js';
 import { log } from '../../log.js';
-import { chatModel, MODELS, modelOptions } from '../../models.js';
+import { slotModel } from '../../inference/index.js';
 import { ensureThreadRun } from '../../pipeline/scheduler.js';
 import { fetchPage, type FetchedPage } from '../../tools/fetch-url.js';
 import { BlockedUrlError } from '../../tools/safe-fetch.js';
@@ -118,18 +118,19 @@ export const defaultDeps: WatchDeps = {
     return filterPublicMatches(res.messages?.matches ?? [], { priority: 'background', maxWaitMs: slackMaxWaitMs('background', 'read') });
   },
   async judge(o) {
+    const llm = slotModel('yesno');
     const res = await generateText({
-      model: chatModel(MODELS.gate),
+      model: llm.model,
       system: JUDGE_SYSTEM,
       prompt: `Source: ${SOURCE_LABEL[o.source]} "${o.target}"\nUser's criteria: ${o.criteria}\n\nChanges since the last check:\n${untrusted('watch check', o.findings)}`,
-      // Lowest reasoning, like the gate fallback (Claude: low; Luna: off).
-      providerOptions: modelOptions({ effort: 'none' }),
+      // Lowest reasoning, like the gate fallback (Claude: low).
+      providerOptions: llm.options({ effort: 'none' }),
       maxOutputTokens: 200,
       temperature: 0,
       maxRetries: 1,
       abortSignal: AbortSignal.timeout(30_000),
     });
-    void recordModelUsage({ userId: o.ownerId, threadId: o.threadId, model: MODELS.gate, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens });
+    void recordModelUsage({ userId: o.ownerId, threadId: o.threadId, model: llm.servedId, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens });
     return parseJudge(res.text);
   },
 };

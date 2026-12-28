@@ -142,7 +142,7 @@ export function postablePlainText(text: string, opts: { substantial?: boolean } 
 export type PlainTextAction = 'post' | 'nudge' | 'none';
 
 /**
- * A step ended with plain text and no tool call (Claude runs with toolChoice 'auto', models.ts). What now?
+ * A step ended with plain text and no tool call (Claude runs with toolChoice 'auto', inference/adapt.ts). What now?
  * - 'post': post the text as the reply in code and end the turn (it meant to say it). Only when no message (reply /
  *   send_message) went out this turn, the turn isn't being stopped, and the text is postable (postablePlainText;
  *   substantial when another visible effect, e.g. a reaction or a spawn, already went out).

@@ -8,24 +8,22 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { forgetChannelVisibility } from './test-visibility.js';
 
 const h = vi.hoisted(() => ({ prompts: [] as any[], options: [] as any[], answer: 'Sam picked the CSIT building [1790000002.000100].' }));
-vi.mock('../models.js', async (orig) => {
+vi.mock('../inference/index.js', async (orig) => {
   const { MockLanguageModelV4 } = await import('ai/test');
-  return {
-    ...(await orig<typeof import('../models.js')>()),
-    chatModel: () =>
-      new MockLanguageModelV4({
-        doGenerate: async (opts: any) => {
-          h.prompts.push(opts.prompt);
-          h.options.push(opts);
-          return {
-            content: [{ type: 'text', text: h.answer }],
-            finishReason: { unified: 'stop', raw: 'stop' },
-            usage: { inputTokens: { total: 1234, noCache: 1234, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 56, text: 56, reasoning: 0 } },
-            warnings: [],
-          } as any;
-        },
-      }),
-  };
+  const { mockSlots } = await import('../testing/models.js');
+  const model = new MockLanguageModelV4({
+    doGenerate: async (opts: any) => {
+      h.prompts.push(opts.prompt);
+      h.options.push(opts);
+      return {
+        content: [{ type: 'text', text: h.answer }],
+        finishReason: { unified: 'stop', raw: 'stop' },
+        usage: { inputTokens: { total: 1234, noCache: 1234, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 56, text: 56, reasoning: 0 } },
+        warnings: [],
+      } as any;
+    },
+  });
+  return mockSlots(await orig(), () => model);
 });
 
 const { sql } = await import('../db/index.js');
@@ -103,7 +101,7 @@ describe('ask_thread', () => {
     expect(repliesCalls[0]!.token).not.toBe('user'); // the current thread: bot token
     expect(h.prompts).toHaveLength(1);
     expect(h.options[0].tools ?? []).toEqual([]);
-    expect(h.options[0].providerOptions?.smasnug).toMatchObject({ effort: 'medium' }); // children's settings (CHILD_REASONING_EFFORT)
+    expect(h.options[0].providerOptions?.smasnug).toMatchObject({ effort: 'medium' }); // the `child` slot's
     const p = promptText();
     expect(p).toContain('Answer only the question, and only from the thread');
     expect(p).toContain('where should we hold the jam?');

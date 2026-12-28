@@ -17,7 +17,7 @@ import { getBotIdentity } from '../core/slack.js';
 import { parseThreadId } from '../core/events.js';
 import type { StoredMessage } from '../core/types.js';
 import { recordModelUsage } from '../features/guard.js';
-import { chatModel, MODELS, modelOptions } from '../models.js';
+import { slotModel } from '../inference/index.js';
 import { acquireLock } from '../pipeline/lock.js';
 import { log } from '../log.js';
 import { compareTs, formatMessage, userIdsIn, type FormatEnv, type RenderMsg } from './format.js';
@@ -112,19 +112,19 @@ export async function processThreadSummary(job: ThreadSummaryJob, opts: { abortS
       const batch = chunkLines(lines, limits.threadSummaryChunkTokens * 4)[0]!;
       const batchEnd = batch.length === lines.length ? targetTs : batch[batch.length - 1]!.ts;
 
-      const reasoningEffort = env.CHILD_REASONING_EFFORT !== 'default' ? env.CHILD_REASONING_EFFORT : null;
+      const llm = slotModel('background');
       const signals = [opts.abortSignal, AbortSignal.timeout(limits.threadSummaryTimeoutMs)].filter((s): s is AbortSignal => !!s);
       const res = await generateText({
-        model: chatModel(MODELS.child),
+        model: llm.model,
         system: summarySystemPrompt(limits.threadSummaryMaxTokens),
         prompt: summaryUserPrompt({ previous: current?.summary, parentLine, messages: batch.map((l) => l.line).join('\n') }),
-        providerOptions: modelOptions({ effort: reasoningEffort }),
+        providerOptions: llm.options(),
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         maxRetries: 1,
         abortSignal: AbortSignal.any(signals),
       });
       calls++;
-      void recordModelUsage({ threadId, model: MODELS.child, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens, cachedInputTokens: res.usage.inputTokenDetails?.cacheReadTokens }).catch((err) =>
+      void recordModelUsage({ threadId, model: llm.servedId, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens, cachedInputTokens: res.usage.inputTokenDetails?.cacheReadTokens }).catch((err) =>
         log.warn({ err }, 'recordModelUsage failed'),
       );
       const summary = capSummary(res.text, limits.threadSummaryMaxTokens);
@@ -135,11 +135,11 @@ export async function processThreadSummary(job: ThreadSummaryJob, opts: { abortS
       // Conditional on the covered ts this update started from: a concurrent writer (lock lost) wins, this one drops.
       const written = current
         ? await sql`update thread_summaries set summary = ${summary}, covered_ts = ${batchEnd}, covered_count = covered_count + ${batch.length},
-              updates = updates + 1, model = ${MODELS.child}, input_tokens = input_tokens + ${inTok}, output_tokens = output_tokens + ${outTok},
+              updates = updates + 1, model = ${llm.servedId}, input_tokens = input_tokens + ${inTok}, output_tokens = output_tokens + ${outTok},
               oldest_message_at = least(oldest_message_at, ${oldest}), updated_at = now()
             where thread_id = ${threadId} and covered_ts = ${current.coveredTs} returning thread_id`
         : await sql`insert into thread_summaries (thread_id, summary, covered_ts, covered_count, updates, model, input_tokens, output_tokens, oldest_message_at)
-            select ${threadId}, ${summary}, ${batchEnd}, ${batch.length}, 1, ${MODELS.child}, ${inTok}, ${outTok}, ${oldest}
+            select ${threadId}, ${summary}, ${batchEnd}, ${batch.length}, 1, ${llm.servedId}, ${inTok}, ${outTok}, ${oldest}
             where exists (select 1 from threads where id = ${threadId})
             on conflict (thread_id) do nothing returning thread_id`;
       if (!written.length) {
