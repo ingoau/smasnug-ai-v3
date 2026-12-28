@@ -77,6 +77,7 @@ describe('adaptCall', () => {
     const prompt = [
       assistant({ type: 'reasoning', text: 'claude', providerOptions: { anthropic: { signature: 's' } } }, text),
       assistant({ type: 'reasoning', text: 'luna', providerOptions: { openrouter: { reasoning_details: [] } } }),
+      assistant({ type: 'reasoning', text: '', providerOptions: { openai: { reasoningEncryptedContent: 'secret' } } }),
       assistant(own, text),
     ] as any;
     expect(adaptCall(call({ prompt }), OPENAI).prompt).toEqual([assistant(text), assistant(own, text)]);

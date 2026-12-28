@@ -15,8 +15,8 @@ export const SLOTS = ['front', 'child', 'sandbox', 'yesno', 'files', 'background
 export type SlotName = (typeof SLOTS)[number];
 
 /**
- * The request format an endpoint speaks: the Anthropic Messages API, OpenAI chat completions, or OpenAI chat
- * completions with OpenRouter's extras (signed reasoning, prompt cache markers), which Hack Club AI has too.
+ * Endpoint families: Anthropic Messages, OpenAI (Responses on api.openai.com, Chat Completions elsewhere),
+ * or Chat Completions with OpenRouter's extras (signed reasoning, prompt cache markers), which Hack Club AI has too.
  */
 export const APIS = ['anthropic', 'openai', 'openrouter'] as const;
 export type Api = (typeof APIS)[number];
@@ -32,7 +32,7 @@ const ModelsFile = z.strictObject({
     z.string(),
     z.strictObject({
       api: z.enum(APIS),
-      /** Base URL, without `/messages` or `/chat/completions`. */
+      /** Base URL, without `/messages`, `/responses` or `/chat/completions`. */
       url: z.url({ protocol: /^https?$/ }).refine((u) => !/[?#]/.test(u), 'must not have a query string: paths are added to its end'),
       /** Name of the environment variable with the API key. Left out: the endpoint needs no key. */
       keyEnv: z.string().min(1).optional(),

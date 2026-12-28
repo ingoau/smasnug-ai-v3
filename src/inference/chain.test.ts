@@ -67,6 +67,12 @@ describe('ModelChain', () => {
     expect(errPart.current.model.modelId).toBe('b');
   });
 
+  it('can fall back after an empty Responses reasoning block', async () => {
+    const doStream = streams([{ type: 'reasoning-start', id: 'rs' }, { type: 'reasoning-end', id: 'rs' }, { type: 'error', error: httpError(503) }]);
+    const m = chain(cand('a', { doStream }), cand('b', says('b')));
+    expect(await read(m)).toEqual(['stream-start', 'text-start', 'text-delta:b', 'finish']);
+  });
+
   it("fails with the last model's error when none works", async () => {
     const m = () => chain(cand('a', fails(httpError(500, 'first'))), cand('b', fails(httpError(500, 'last'))));
     await expect(m().doGenerate(opts)).rejects.toThrow('last');
