@@ -11,7 +11,7 @@ import { env, limits } from '../config.js';
 import { registerTool, type ToolContext } from '../core/tools.js';
 import { getBotIdentity, SlackBusyError } from '../core/slack.js';
 import { recordModelUsage } from '../features/guard.js';
-import { chatModel, MODELS, modelOptions } from '../models.js';
+import { slotModel } from '../inference/index.js';
 import { annotateTsDates, formatMessage, mentionedIn, peopleIn, personRef, userIdsIn, type FormatEnv, type RenderMsg } from '../context/format.js';
 import { fetchReplies } from '../context/slack-messages.js';
 import { isCodeChannelRoot } from '../core/events.js';
@@ -130,12 +130,12 @@ registerTool({
         try {
           const transcript = await renderTranscript(ctx, t, slackWaitOpts(ctx));
           const signals = [ctx.abortSignal, options?.abortSignal, AbortSignal.timeout(limits.askThreadTimeoutMs)].filter((s): s is AbortSignal => !!s);
-          const reasoningEffort = env.CHILD_REASONING_EFFORT !== 'default' ? env.CHILD_REASONING_EFFORT : null;
+          const llm = slotModel('child', { limitMs: limits.askThreadTimeoutMs });
           const res = await generateText({
-            model: chatModel(MODELS.child),
+            model: llm.model,
             system: askThreadSystemPrompt(),
             prompt: askThreadUserPrompt({ question, where: t.where, transcript: transcript.text, people: renderResultPeople(peopleIn(t.msgs, transcript.text), transcript.people, MAX_THREAD_PEOPLE) }),
-            providerOptions: modelOptions({ effort: reasoningEffort }),
+            providerOptions: llm.options(),
             maxOutputTokens: MAX_OUTPUT_TOKENS,
             maxRetries: 1,
             abortSignal: AbortSignal.any(signals),
@@ -143,7 +143,7 @@ registerTool({
           void recordModelUsage({
             userId: ctx.speakerId,
             threadId: ctx.threadId,
-            model: MODELS.child,
+            model: llm.servedId,
             inputTokens: res.usage.inputTokens,
             outputTokens: res.usage.outputTokens,
             cachedInputTokens: res.usage.inputTokenDetails?.cacheReadTokens,

@@ -16,7 +16,7 @@ import { getBotIdentity } from '../core/slack.js';
 import { sql } from '../db/index.js';
 import { recordModelUsage } from '../features/guard.js';
 import { log } from '../log.js';
-import { chatModel, MODELS, modelOptions } from '../models.js';
+import { slotModel } from '../inference/index.js';
 import { cleanTitle, fitTitle, loadSessionInfo, setSessionTitle, SESSION_TITLE_MAX, titleBackoffActive } from '../pipeline/agent-session.js';
 import { scheduleCardRender } from './cards.js';
 
@@ -140,19 +140,20 @@ export function shortenPrompt(o: { system: string; prompt: string }, title: stri
 // ---------- The model call (replaceable in tests) ----------
 
 export const titleModel = {
-  async generate(o: { system: string; prompt: string }): Promise<{ text: string; inputTokens?: number; outputTokens?: number }> {
+  async generate(o: { system: string; prompt: string }): Promise<{ text: string; model: string; inputTokens?: number; outputTokens?: number }> {
+    const llm = slotModel('background', { limitMs: MODEL_TIMEOUT_MS });
     const res = await generateText({
-      model: chatModel(MODELS.front),
+      model: llm.model,
       system: o.system,
       prompt: o.prompt,
       // Reasoning off: a short label, latency and cost matter more than depth.
-      providerOptions: modelOptions({ effort: 'none' }),
+      providerOptions: llm.options({ effort: 'none' }),
       maxOutputTokens: 32,
       temperature: 0.2,
       maxRetries: 1,
       abortSignal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
     });
-    return { text: res.text, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens };
+    return { text: res.text, model: llm.servedId, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens };
   },
 };
 
@@ -163,7 +164,7 @@ export const titleModel = {
 export async function generateTitle(o: { system: string; prompt: string; max: number; userId?: string; threadId: string }): Promise<string | null> {
   const ask = async (q: { system: string; prompt: string }) => {
     const res = await titleModel.generate(q);
-    void recordModelUsage({ userId: o.userId, threadId: o.threadId, model: MODELS.front, inputTokens: res.inputTokens, outputTokens: res.outputTokens }).catch((err) =>
+    void recordModelUsage({ userId: o.userId, threadId: o.threadId, model: res.model, inputTokens: res.inputTokens, outputTokens: res.outputTokens }).catch((err) =>
       log.warn({ err }, 'recordModelUsage failed'),
     );
     return cleanTitleAnswer(res.text);

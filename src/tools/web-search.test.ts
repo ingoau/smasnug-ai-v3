@@ -6,7 +6,7 @@ vi.hoisted(() => {
 vi.mock('../features/guard.js', () => ({ takeLimit: async () => null, recordModelUsage: async () => {} }));
 
 const { runWebSearch, EXA_SEARCH_URL, formatAnthropicResults, resetWebSearchCooldown } = await import('./web-search.js');
-const { ProviderCooldown } = await import('../models.js');
+const { ProviderCooldown } = await import('../inference/failures.js');
 
 const ctx = { speakerId: 'U0WEB', threadId: 'C1:1.0' };
 const HC_BUDGET_MSG = 'Request would exceed the OpenRouter top-up wait spending limit for today';

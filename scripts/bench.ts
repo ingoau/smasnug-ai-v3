@@ -1,6 +1,6 @@
 /**
  * Latency benchmark: runs the real pipeline in-process (ingress handler → slack-events → debounce → thread-run →
- * front agent with the real OpenRouter models) against SLACK_FAKE Slack with artificial per-call latency, on the
+ * front agent with the real models) against SLACK_FAKE Slack with artificial per-call latency, on the
  * bench database/Redis (`smasnug_bench`, Redis db 11 on the test servers; never the dev ones).
  *
  *   pnpm bench                                  # all single-thread scenarios, 3 runs each
@@ -9,7 +9,7 @@
  *   pnpm bench --latency 150 --jitter 50        # fake Slack latency per call (ms)
  *   pnpm bench --json out.json                  # dump raw results
  *   pnpm bench --child 3                        # only: 3 research subagent runs (fixed instructions), per-step timing
- *   CHILD_REASONING_EFFORT=low pnpm bench --child 3 [--child-task hard]
+ *   MODELS_FILE=other.json pnpm bench --child 3 [--child-task hard]   # compare models / efforts (docs/models.md)
  *
  * Every number is ms after the user's message (its Slack ts = when the bench injects it). Phase marks come from the
  * `turn_timing` event the pipeline writes at the end of each turn (src/core/timing.ts).
@@ -214,8 +214,9 @@ if (CHILD > 0) {
     );
   }
   const med = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+  const { child } = (await import('../src/inference/index.js')).modelsConfig().slots;
   console.log(`
-child (CHILD_REASONING_EFFORT=${process.env.CHILD_REASONING_EFFORT ?? 'default'}): median total ${fmt(med(rows.map((r) => r.total)))}, median first step ${fmt(med(rows.map((r) => r.steps[0]?.ms ?? NaN)))}, median steps ${med(rows.map((r) => r.steps.length))}`);
+child (${child.models[0].id}, effort ${child.effort ?? 'default'}): median total ${fmt(med(rows.map((r) => r.total)))}, median first step ${fmt(med(rows.map((r) => r.steps[0]?.ms ?? NaN)))}, median steps ${med(rows.map((r) => r.steps.length))}`);
   if (JSON_OUT) (await import('node:fs')).writeFileSync(JSON_OUT, JSON.stringify(rows, null, 2));
   await Promise.all(workers.map((w) => w.close(true)));
   await closeQueues();

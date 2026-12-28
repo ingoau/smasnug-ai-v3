@@ -26,7 +26,7 @@ Values are clipped (`TRACE_CLIP`) and binary data (images in tool results) is dr
 blocks or fails a turn.
 
 Each trace has a size budget (`TRACE_CLIP.total`), and strings are made safe for jsonb (no NUL, no lone surrogates).
-`steps[].model` is the model that actually answered (`chatModel` may fall back to another provider).
+`steps[].model` is the model that actually answered (a slot may fall back to another one, `docs/models.md`).
 
 Retention (`src/features/retention.ts`): traces cascade with their thread and go after the retention window (30
 days). When a message is deleted in Slack, every trace in its channel that ran after the message was posted goes at

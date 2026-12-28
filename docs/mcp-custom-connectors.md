@@ -156,7 +156,7 @@ Why: dozens of third-party tool definitions in every step cost latency, make the
 the wrong tool more often, and, since they differ per speaker and sit before the system prompt in the cached prefix,
 rewrite the prompt cache whenever speakers alternate. Every speaker whose tools are deferred has the same two
 stand-ins (speakers without connectors, or with a few inline tools, still differ). A provider's native tool search
-isn't used: it would only work on one tier of `chatModel()`.
+isn't used: it would only work on some of the endpoints a model slot can use (`docs/models.md`).
 
 ## Permissions
 
@@ -186,7 +186,7 @@ Home applies even to a turn that already built its tools.
   `trigger` marks the messages of the turn being answered (an outcome turn has none: the proposed action then says it
   follows a tool result, which never counts as a request). The bot's own messages never count as a request. Same stack
   as the relevance gate: OpenRouter's Decisions API with `GATE_MODEL` (probability ≥ 0.3 = yes,
-  `VERIFIER_THRESHOLD`), or the gate chat model (`MODEL_GATE`, must answer exactly YES) when `GATE_MODEL=luna`.
+  `VERIFIER_THRESHOLD`), or the `yesno` chat model (`docs/models.md`, must answer exactly YES) when `GATE_MODEL=luna`.
   - **Calibration (2026-12-01):** replaying every auto-mode call in prod's audit log: 32 had recoverable arguments, all
     the owner's own requests, and the earlier wording ("did the owner clearly ask for this exact action? when in
     doubt, no", threshold 0.7) had refused 17 of them (74% of all auto-mode calls were refused). The current wording

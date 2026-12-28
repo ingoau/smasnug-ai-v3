@@ -11,23 +11,21 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 const INTEGRATION = process.env.INTEGRATION === '1';
 
 const h = vi.hoisted(() => ({ prompts: [] as any[] }));
-vi.mock('../models.js', async (orig) => {
+vi.mock('../inference/index.js', async (orig) => {
   const { MockLanguageModelV4 } = await import('ai/test');
-  return {
-    ...(await orig<typeof import('../models.js')>()),
-    chatModel: () =>
-      new MockLanguageModelV4({
-        doGenerate: async (opts: any) => {
-          h.prompts.push(opts.prompt);
-          return {
-            content: [{ type: 'text', text: 'The launch moved to Friday [1790000001.000100].' }],
-            finishReason: { unified: 'stop', raw: 'stop' },
-            usage: { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } },
-            warnings: [],
-          } as any;
-        },
-      }),
-  };
+  const { mockSlots } = await import('../testing/models.js');
+  const model = new MockLanguageModelV4({
+    doGenerate: async (opts: any) => {
+      h.prompts.push(opts.prompt);
+      return {
+        content: [{ type: 'text', text: 'The launch moved to Friday [1790000001.000100].' }],
+        finishReason: { unified: 'stop', raw: 'stop' },
+        usage: { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } },
+        warnings: [],
+      } as any;
+    },
+  });
+  return mockSlots(await orig(), () => model);
 });
 
 const rand = () => Math.random().toString(36).slice(2, 8).toUpperCase();

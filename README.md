@@ -15,8 +15,10 @@ pnpm dev:worker               # all queues: turns, subagents, cards, maintenance
 
 Scale horizontally by running more workers; ingress and workers share nothing but Postgres and Redis.
 
-Models (GPT-6 Luna) go through [Hack Club AI](https://ai.hackclub.com) when `HACKCLUB_AI_KEY` is set, with OpenRouter
-(`OPENROUTER_KEY`) as the fallback; web search uses Hack Club's Exa proxy, then Exa directly (`EXA_API_KEY`).
+Which models it uses, on which providers, and what it falls back to is set per deployment in `models.json`: copy
+`models.example.json` and see [docs/models.md](docs/models.md). Without one, the example applies: Claude through
+[Hack Club AI](https://ai.hackclub.com) (`HACKCLUB_AI_KEY`), then Anthropic (`ANTHROPIC_API_KEY`), then GPT-6 Luna on OpenRouter
+(`OPENROUTER_KEY`, which the relevance gate also needs). Web search uses Hack Club's Exa proxy, then Anthropic, then Exa directly (`EXA_API_KEY`).
 
 ## Container
 
@@ -28,3 +30,6 @@ docker run --env-file .env ghcr.io/ingoau/smasnug-ai-v3 node dist/db/migrate.js 
 docker run --env-file .env ghcr.io/ingoau/smasnug-ai-v3 node dist/ingress/main.js   # one instance
 docker run --env-file .env ghcr.io/ingoau/smasnug-ai-v3                             # worker (default), scale out
 ```
+
+To use your own `models.json` in the worker, mount its directory and point `MODELS_FILE` at it, e.g.
+`-v ./config:/config:ro -e MODELS_FILE=/config/models.json`.

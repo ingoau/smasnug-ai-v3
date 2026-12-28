@@ -23,7 +23,7 @@ import { loadPendingActions, renderPendingActions } from '../features/pending.js
 import { isAdmin } from '../features/util.js';
 import { renderDjState } from '../features/huddlefm/render.js';
 import { neutralizeBroadcasts } from '../pipeline/guidelines.js';
-import { chatModel, isClaude, modelDisplayName, MODELS, modelOptions } from '../models.js';
+import { slotInfo, slotModel } from '../inference/index.js';
 import { log } from '../log.js';
 import { TurnTiming } from '../core/timing.js';
 import { freezeCard, retireOldButtons } from './cards.js';
@@ -155,9 +155,10 @@ function recordReactVisibility(tools: Record<string, Tool>, state: FrontTurnStat
 
 // ---------- Prompt sections ----------
 
-/** The front model's name for "what are you" (Claude roles fall back to MODEL_LUNA on OpenRouter, see models.ts). */
+/** The front model's name, and the ones that stand in for it, for "what are you". */
 function frontModelNames(): { model: string; fallbackModel?: string } {
-  return { model: modelDisplayName(MODELS.front), ...(isClaude(MODELS.front) ? { fallbackModel: modelDisplayName(env.MODEL_LUNA) } : {}) };
+  const { name, standIns } = slotInfo('front');
+  return { model: name, ...(standIns.length ? { fallbackModel: standIns.join(' or ') } : {}) };
 }
 
 async function buildSystem(opts: { moveToChannel?: boolean } = {}): Promise<string> {
@@ -787,8 +788,8 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
   // Started by a prompt button whose response goes into its own message (append / replace): the first reply goes there.
   const placeTarget =
     turn.kind === 'user' ? await placeTargetFor(turn.threadId, turn.messageTs ?? []).catch((err) => (log.warn({ err }, 'placeTargetFor failed'), null)) : null;
-  /** The model that answered the latest model call (chatModel's onServed): a fallback shows in the reply footer. */
-  let servedModel: string | null = null;
+  /** One for the whole turn, so its steps stay on the model that answered the first. */
+  const llm = slotModel('front');
   let buttonsRetired = false;
   const replies = new ReplyManager({
     placeTarget: privateTo ? null : placeTarget,
@@ -805,7 +806,7 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
     // Replies to a user's message say how long they took from it (a context block at the bottom).
     // A results (synthesis) turn's replies count from the message that started its subagents.
     triggerTs: turn.kind === 'user' ? latestTs(turn.messageTs ?? []) : turn.kind === 'synthesis' && turn.cardId ? await spawnTriggerTs(turn.cardId) : undefined,
-    fallbackModel: () => (servedModel && isClaude(MODELS.front) && !isClaude(servedModel) ? modelDisplayName(servedModel) : null),
+    fallbackModel: () => llm.fallbackName,
     activityCards,
     card: { block: () => turnCard.block(), attached: (ts, text) => turnCard.attached(ts, text) },
     // A reply only streams into the activity message if nothing was posted below it meanwhile.
@@ -966,16 +967,16 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
     timing.mark('model_request');
     turnCalls.length = 0;
     // One model call normally. A step that ends with plain text and no tool call ends the SDK's loop. Claude runs
-    // with toolChoice 'auto' (models.ts adaptCall), so it often answers in plain text: a message-shaped text is then
+    // with toolChoice 'auto' (inference/adapt.ts), so it often answers in plain text: a message-shaped text is then
     // posted as the reply in code and the turn ends (turn-end.ts decidePlainText); other text with nothing visible
     // yet gets exactly one more call with a note asking it to send it with reply (or end_turn).
     for (;;) {
       const earlierSteps = doneSteps.length;
       const result = streamText({
-        model: chatModel(MODELS.front, { onServed: (m) => (servedModel = m) }),
+        model: llm.model,
         // parallel_tool_calls is the provider default; set explicitly because the prompt relies on several calls per step
         // (the AI SDK runs a step's tool calls concurrently).
-        providerOptions: modelOptions({ effort: env.FRONT_REASONING_EFFORT, parallelToolCalls: true }),
+        providerOptions: llm.options({ parallelToolCalls: true }),
         instructions: system,
         messages: convo,
         tools,
@@ -1089,7 +1090,7 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
             void recordModelUsage({
               userId: turn.authorId,
               threadId: turn.threadId,
-              model: MODELS.front,
+              model: llm.servedId,
               inputTokens: part.usage.inputTokens,
               outputTokens: part.usage.outputTokens,
               cachedInputTokens: part.usage.inputTokenDetails?.cacheReadTokens,
@@ -1177,7 +1178,7 @@ export async function runFrontTurn(turn: TurnRow, io: TurnIO): Promise<void> {
       threadId: turn.threadId,
       kind: 'front',
       turnId,
-      model: MODELS.front,
+      model: llm.id,
       system,
       input: messages,
       steps: trace.finish(),

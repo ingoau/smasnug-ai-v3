@@ -21,7 +21,7 @@ import { fetchConversationHistory } from '../../context/slack-messages.js';
 import { getUserNames } from '../../context/users.js';
 import { sql } from '../../db/index.js';
 import { log } from '../../log.js';
-import { chatModel, MODELS, modelOptions } from '../../models.js';
+import { slotModel } from '../../inference/index.js';
 import { registerButtonAction } from '../../agent/button-actions.js';
 import { loadReplyButtons } from '../../agent/reply-buttons-store.js';
 import { turnState } from '../../agent/turn-state.js';
@@ -307,18 +307,18 @@ async function askChannel(ctx: ToolContext, row: CodeChannel, question: string, 
   ];
   const budget = limits.askThreadMaxTokens * 4 - facts.join('\n').length;
   const transcript = fitThread(lines, '', Math.max(10_000, budget));
-  const reasoningEffort = env.CHILD_REASONING_EFFORT !== 'default' ? env.CHILD_REASONING_EFFORT : null;
+  const llm = slotModel('child', { limitMs: limits.askThreadTimeoutMs });
   const signals = [ctx.abortSignal, signal, AbortSignal.timeout(limits.askThreadTimeoutMs)].filter((s): s is AbortSignal => !!s);
   const res = await generateText({
-    model: chatModel(MODELS.child),
+    model: llm.model,
     system: askThreadSystemPrompt(),
     prompt: askThreadUserPrompt({ question, where: `the code channel <#${row.channelId}|${row.name}> (its top-level conversation)`, transcript: [...facts, transcript.text].join('\n') }),
-    providerOptions: modelOptions({ effort: reasoningEffort }),
+    providerOptions: llm.options(),
     maxOutputTokens: 4000,
     maxRetries: 1,
     abortSignal: AbortSignal.any(signals),
   });
-  void recordModelUsage({ userId: ctx.speakerId, threadId: ctx.threadId, model: MODELS.child, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens, cachedInputTokens: res.usage.inputTokenDetails?.cacheReadTokens }).catch(
+  void recordModelUsage({ userId: ctx.speakerId, threadId: ctx.threadId, model: llm.servedId, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens, cachedInputTokens: res.usage.inputTokenDetails?.cacheReadTokens }).catch(
     (err) => log.warn({ err }, 'recordModelUsage failed'),
   );
   const answer = annotateTsDates(res.text.trim());

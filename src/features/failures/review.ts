@@ -17,7 +17,7 @@ import { sql } from '../../db/index.js';
 import { detect } from '../../eval/detectors.js';
 import { loadTurns } from '../../eval/load.js';
 import { log } from '../../log.js';
-import { chatModel, MODELS, modelOptions } from '../../models.js';
+import { slotModel } from '../../inference/index.js';
 import { personRef } from '../../context/format.js';
 import { getBotIdentity } from '../../core/slack.js';
 import { isParentPostUsername } from '../code-channels/parent-message.js';
@@ -310,15 +310,16 @@ export async function reviewThread(threadId: string, since: Date | null, opts: {
   const signals = flagged.filter((f) => WARNING_FLAGS.has(f.code)).map((f) => `turn ${f.turnId}: ${f.code}: ${clip(f.detail, 160)}`);
   const selfReports = pendingSelf.map((r) => ({ id: Number(r.id), categories: r.categories, summary: r.summary }));
 
+  const llm = slotModel('background');
   const res = await generateText({
-    model: chatModel(MODELS.child),
+    model: llm.model,
     instructions: reviewInstructions(),
     prompt: reviewPrompt(renderReviewTranscript(lines), signals, selfReports, earlier),
     output: Output.object({ schema: ReviewSchema, name: 'failure_review' }),
-    providerOptions: modelOptions({ effort: 'medium' }),
+    providerOptions: llm.options(),
     maxRetries: 1,
   });
-  await recordModelUsage({ threadId, model: MODELS.child, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens });
+  await recordModelUsage({ threadId, model: llm.servedId, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens });
 
   // Verdicts first: a disputed self report is then no merge target for this pass's findings (a finding merging into
   // it would confirm it, and the dispute would overwrite that and bury the finding).

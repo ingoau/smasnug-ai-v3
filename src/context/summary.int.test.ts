@@ -21,25 +21,23 @@ vi.mock('../config.js', async (orig) => {
   // Small batches so chunking (several model calls for one target) is exercised.
   return { ...o, limits: { ...o.limits, threadSummaryChunkTokens: 100 } };
 });
-vi.mock('../models.js', async (orig) => {
+vi.mock('../inference/index.js', async (orig) => {
   const { MockLanguageModelV4 } = await import('ai/test');
-  return {
-    ...(await orig<typeof import('../models.js')>()),
-    chatModel: () =>
-      new MockLanguageModelV4({
-        doGenerate: async (opts: any) => {
-          h.prompts.push(JSON.stringify(opts.prompt));
-          await h.during?.();
-          h.n++;
-          return {
-            content: [{ type: 'text', text: `SUMMARY v${h.n}` }],
-            finishReason: { unified: 'stop', raw: 'stop' },
-            usage: { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } },
-            warnings: [],
-          } as any;
-        },
-      }),
-  };
+  const { mockSlots } = await import('../testing/models.js');
+  const model = new MockLanguageModelV4({
+    doGenerate: async (opts: any) => {
+      h.prompts.push(JSON.stringify(opts.prompt));
+      await h.during?.();
+      h.n++;
+      return {
+        content: [{ type: 'text', text: `SUMMARY v${h.n}` }],
+        finishReason: { unified: 'stop', raw: 'stop' },
+        usage: { inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 10, text: 10, reasoning: 0 } },
+        warnings: [],
+      } as any;
+    },
+  });
+  return mockSlots(await orig(), () => model);
 });
 
 describe.skipIf(!INTEGRATION)('thread summary job', () => {

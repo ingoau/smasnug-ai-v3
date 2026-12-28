@@ -10,7 +10,7 @@ import { env, limits } from '../../config.js';
 import { redis } from '../../core/redis.js';
 import { sql } from '../../db/index.js';
 import { log } from '../../log.js';
-import { chatModel, MODELS, modelOptions } from '../../models.js';
+import { slotModel } from '../../inference/index.js';
 import { recordModelUsage } from '../guard.js';
 import { userProfile } from '../util.js';
 import { personRef } from '../../context/format.js';
@@ -248,18 +248,19 @@ export async function proposeOps(opts: {
   existing: (Pick<Fact, 'id' | 'text'> & Partial<Pick<Fact, 'kind' | 'statedAt'>>)[];
   threadId?: string;
 }): Promise<MemoryOp[]> {
+  const llm = slotModel('background');
   const res = await generateText({
-    model: chatModel(MODELS.child),
+    model: llm.model,
     instructions: extractionInstructions(opts.participant),
     prompt: extractionPrompt(opts.transcript, opts.existing),
     output: Output.object({ schema: MemoryOpsSchema, name: 'memory_ops' }),
-    providerOptions: modelOptions({ effort: 'low' }),
+    providerOptions: llm.options({ effort: 'low' }),
     maxRetries: 1,
   });
   await recordModelUsage({
     userId: opts.participant.id,
     threadId: opts.threadId,
-    model: MODELS.child,
+    model: llm.servedId,
     inputTokens: res.usage.inputTokens,
     outputTokens: res.usage.outputTokens,
   });
