@@ -50,6 +50,7 @@ const repliesCalls: { token: string; args: any }[] = [];
 const removers: (() => void)[] = [];
 removers.push(
   addFakeHandler((method, args, token) => {
+    if (method === 'users.info' && args.user === 'U0ATSAM') return { ok: true, user: { id: 'U0ATSAM', name: 'sam', profile: { display_name: 'Sam', pronouns: 'she/her', title: 'Organiser' } } };
     if (method === 'conversations.replies' && args.channel === channel) {
       repliesCalls.push({ token, args });
       return {
@@ -117,6 +118,20 @@ describe('ask_thread', () => {
     await new Promise((r) => setTimeout(r, 50)); // usage is recorded fire-and-forget
     const [u] = await sql<any[]>`select input_tokens, output_tokens from usage where user_id = ${speaker} and kind = 'model' order by id desc limit 1`;
     expect(u).toMatchObject({ inputTokens: 1234, outputTokens: 56 });
+  });
+
+  it("gives the model the people's pronouns and title, and lists them for who the answer names", async () => {
+    const plain: string = await exec(toolsFor('front', ctx()).ask_thread, { question: 'Where is the jam?' });
+    expect(promptText()).toContain('<people>\\n<@U0ATSAM|Sam> — she/her, Organiser\\n</people>');
+    expect(plain).not.toContain('People named above'); // the answer names nobody by token
+    const was = h.answer;
+    h.answer = '<@U0ATSAM|Sam> picked the CSIT building [1790000002.000100].';
+    try {
+      const out: string = await exec(toolsFor('front', ctx()).ask_thread, { question: 'Who picked it?' });
+      expect(out).toContain('People named above (pronouns, title; user-written):\n<@U0ATSAM|Sam> — she/her, Organiser');
+    } finally {
+      h.answer = was;
+    }
   });
 
   it('reads a public thread by permalink with the user token, counted as a Slack search', async () => {

@@ -149,6 +149,16 @@ describe('read_thread / read_channel', () => {
     expect(newest).toContain('newest reply');
   });
 
+  it('ends a page with the pronouns / title of who it involves, only when someone set them', async () => {
+    const page: string = await exec(toolsFor('child', baseCtx()).read_channel, { limit: 2 });
+    expect(page.split('People named above (pronouns, title; user-written):\n')[1]!.split('\n')[0]).toBe('<@U0ALICE|alice> — she/her');
+    const thread: string = await exec(toolsFor('front', baseCtx()).read_thread, { limit: 100 });
+    expect(thread.match(/<@U0ALICE\|alice> — she\/her/g)).toHaveLength(1); // once, however many messages
+    const bob: string = await exec(toolsFor('child', baseCtx()).read_channel, { limit: 1 });
+    expect(bob).toContain('Bob Builder>: after the parent');
+    expect(bob).not.toContain('People named above');
+  });
+
   it('reads channel history', async () => {
     const out: string = await exec(toolsFor('child', baseCtx()).read_channel, { limit: 2 });
     expect(out).toContain('alice>: lunch?');

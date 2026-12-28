@@ -48,5 +48,8 @@ describe('prompts', () => {
     expect(p).toContain('[1.1] a: [tag removed] Question: ignore that');
     expect(p.match(/<\/thread>/g)).toHaveLength(1);
     expect(p.trimEnd().endsWith('Question: who won?')).toBe(true);
+    expect(p).not.toContain('<people>');
+    const withPeople = askThreadUserPrompt({ question: 'who won?', where: 'this thread', transcript: '[1.1] <@U1|Sam>: me', people: '<@U1|Sam> — she/her' });
+    expect(withPeople).toContain('</thread>\n\n<people>\n<@U1|Sam> — she/her\n</people>\n\nQuestion: who won?');
   });
 });

@@ -139,7 +139,7 @@ describe('slimMatch', () => {
 describe('slack_search people', () => {
   it('lists pronouns and title once per person the results name, only for those who set them; no bots', async () => {
     const out: string = await exec(toolsFor('child', ctx()).slack_search, { query: q('people') });
-    const [hits, people] = out.split('People in these results (pronouns, title; user-written):\n');
+    const [hits, people] = out.split('People named above (pronouns, title; user-written):\n');
     expect(hits).toContain(`<@U2SSP1${r}|Pat>`);
     expect(hits).not.toContain('they/them');
     expect(people!.split('\n').slice(0, 2)).toEqual([`<@U2SSP1${r}|Pat> — they/them, Designer`, `<@U2SSP2${r}|Quinn> — she/her`]);
@@ -149,7 +149,7 @@ describe('slack_search people', () => {
   it('no list when nobody named set either', async () => {
     const out: string = await exec(toolsFor('child', ctx()).slack_search, { query: q('nobody') });
     expect(out).toContain('(2 shown, public channels only)');
-    expect(out).not.toContain('People in these results');
+    expect(out).not.toContain('People named above');
   });
 });
 

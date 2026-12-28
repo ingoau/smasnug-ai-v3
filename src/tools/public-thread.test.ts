@@ -13,6 +13,7 @@ import { HAVEN, havenFixtureHandler, havenSearchMatches } from '../context/fixtu
 import './index.js';
 import { formatSearchMatch, formatSearchMatches, matchContext, matchThreadTs } from './slack-search.js';
 import { MISSING_SCOPE_MESSAGE, resolveThreadTarget, selectWindow } from './public-thread.js';
+import { rememberSlackUser } from './directory/store.js';
 import { parseChannelId, parseSlackPermalink, textWithAttachments } from './util.js';
 import { forgetChannelVisibility } from './test-visibility.js';
 
@@ -200,6 +201,17 @@ describe('read_public_thread', () => {
     expect(repliesCalls.map((c) => c.args.ts)).toEqual([HAVEN.replyTs, HAVEN.rootTs]);
     expect(b).toContain('ANU CSSA Game Jam');
     expect(b).toContain('← linked message');
+  });
+
+  it('ends with the pronouns / title of who the messages involve', async () => {
+    const kai = (profile: object) => rememberSlackUser({ id: 'U0HVNKAI', name: 'u0hvnkai', profile: { display_name: 'User U0HVNKAI', ...profile } });
+    await kai({ pronouns: 'they/them', title: 'Organiser' });
+    try {
+      const out: string = await exec(toolsFor('child', ctx()).read_public_thread, { permalink: havenSearchMatches()[0]!.permalink });
+      expect(out).toContain('\n\nPeople named above (pronouns, title; user-written):\n<@U0HVNKAI|User U0HVNKAI> — they/them, Organiser');
+    } finally {
+      await kai({});
+    }
   });
 
   it('fails closed: private, unknown and non-C channels are refused without reading', async () => {

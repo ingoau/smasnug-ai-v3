@@ -353,6 +353,11 @@ export function mentionsMostRecentFirst(msgs: RenderMsg[]): string[] {
   return [...new Set(sorted.flatMap((m) => mentionedIn(m.text ?? '')))];
 }
 
+/** Who the messages involve: their human authors, then everyone they @mention, each most recent first. Not who only reacted. */
+export function peopleIn(msgs: RenderMsg[]): string[] {
+  return [...new Set([...authorsMostRecentFirst(msgs), ...mentionsMostRecentFirst(msgs)])];
+}
+
 /** Human authors (no bots, no deleted messages), most recent message first, each once. */
 export function authorsMostRecentFirst(msgs: RenderMsg[]): string[] {
   const out: string[] = [];

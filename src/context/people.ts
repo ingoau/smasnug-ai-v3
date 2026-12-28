@@ -124,11 +124,11 @@ export function renderParticipants(infos: (UserInfo | null | undefined)[], now: 
     .join('\n');
 }
 
-/** People listed under a set of search results. */
+/** People listed under one tool result. */
 export const MAX_RESULT_PEOPLE = 15;
 
 /**
- * Pronouns and title of the people named in rendered results, one line each (`<@U…|Name> — she/her, Designer`), in the
+ * Pronouns and title of the people a tool result names, one line each (`<@U…|Name> — she/her, Designer`), in the
  * order given. Only people who set one of the two; bots and deactivated accounts are left out. '' when there are none.
  */
 export function renderResultPeople(ids: string[], infos: Map<string, UserInfo>, max = MAX_RESULT_PEOPLE): string {
@@ -141,6 +141,12 @@ export function renderResultPeople(ids: string[], infos: Map<string, UserInfo>, 
     if (details.length) lines.push(`${personRef(u.id, profileText(u.name))} — ${details.join(', ')}`);
   }
   return lines.join('\n');
+}
+
+/** renderResultPeople as the end of a tool result (search hits, thread and channel pages), or ''. */
+export function peopleNote(ids: string[], infos: Map<string, UserInfo>): string {
+  const people = renderResultPeople(ids, infos);
+  return people ? `\n\nPeople named above (pronouns, title; user-written):\n${people}` : '';
 }
 
 /** Current UTC time with the weekday, e.g. "Tuesday 2026-10-07 01:23 UTC". */

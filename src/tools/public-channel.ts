@@ -11,9 +11,10 @@ import { registerTool } from '../core/tools.js';
 import { getBotIdentity, SlackBusyError, slackCall, slackErrorCode } from '../core/slack.js';
 import { env, limits } from '../config.js';
 import { takeLimit } from '../features/guard.js';
-import { compareTs, formatMessage, userIdsIn, type FormatEnv, type RenderMsg } from '../context/format.js';
+import { compareTs, formatMessage, peopleIn, userIdsIn, type FormatEnv, type RenderMsg } from '../context/format.js';
 import { fromSlack } from '../context/normalize.js';
-import { getUserNames } from '../context/users.js';
+import { peopleNote } from '../context/people.js';
+import { getUserInfos, namesOf } from '../context/users.js';
 import { isHiddenMessage } from '../pipeline/guidelines.js';
 import { log } from '../log.js';
 import { byFilePriority, registerExternalFiles } from '../files/store.js';
@@ -258,8 +259,8 @@ registerTool({
             return `No messages in ${chLabel}.`;
           }
 
-          const [names, self, files] = await Promise.all([
-            getUserNames(userIdsIn(msgs), slack),
+          const [people, self, files] = await Promise.all([
+            getUserInfos(userIdsIn(msgs), slack),
             getBotIdentity().catch(() => undefined),
             registerExternalFiles(ctx.threadId, byFilePriority(msgs, [target.mode === 'around' ? target.ts : undefined]), {
               sourceChannelId: channel,
@@ -268,7 +269,7 @@ registerTool({
           ]);
           // Files get ids in this conversation (registered with their source channel), so they can be read, posted or imported.
           const fenv: FormatEnv = {
-            names,
+            names: namesOf(people),
             files,
             self: { ...self, name: env.BOT_DISPLAY_NAME },
             maxChars: limits.readMessageTruncateTokens * 4,
@@ -295,7 +296,7 @@ registerTool({
             );
           }
           lines.push(...msgs.map(mark));
-          return untrusted(`slack channel (${visibility})`, lines.join('\n'));
+          return untrusted(`slack channel (${visibility})`, `${lines.join('\n')}${peopleNote(peopleIn(msgs), people)}`);
         } catch (err) {
           if (err instanceof SlackBusyError) return slackBusyText(`that channel (${chLabel})`, err.waitMs);
           const code = slackErrorCode(err);

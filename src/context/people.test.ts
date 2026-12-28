@@ -6,7 +6,7 @@ vi.hoisted(() => {
 });
 // users.ts is imported only for its pure userInfoFromSlack: no Redis needed.
 vi.mock('../core/redis.js', () => ({ redis: {} }));
-import { authorsMostRecentFirst, mentionedIn, mentionsMostRecentFirst, type RenderMsg } from './format.js';
+import { authorsMostRecentFirst, mentionedIn, mentionsMostRecentFirst, peopleIn, type RenderMsg } from './format.js';
 import { currentStatus, formatUtcNow, participantLine, pickParticipantIds, privilegesLine, profileText, renderParticipants, renderResultPeople, speakerDetailLines, timeZoneText } from './people.js';
 import { userInfoFromSlack, type UserInfo } from './users.js';
 
@@ -119,6 +119,8 @@ describe('participants', () => {
   it('collects mentions from message text, latest message first, each once', () => {
     const m = (ts: string, text: string, deleted = false): RenderMsg => ({ ts, userId: 'U1', botId: null, username: null, text, files: [], deleted });
     expect(mentionsMostRecentFirst([m('1.1', 'ask <@U2> or <@U3|sam>'), m('1.2', '<@U4> and <@U2>'), m('1.3', '<@U5>', true), m('1.4', 'no one, <#C1|general>')])).toEqual(['U4', 'U2', 'U3']);
+    // Authors first, then who they mention; a reaction alone doesn't count.
+    expect(peopleIn([m('1.1', 'ask <@U2>'), { ...m('1.2', 'ok'), userId: 'U3', reactions: [{ name: 'eyes', users: ['U9'], count: 1 }] }])).toEqual(['U3', 'U1', 'U2']);
     expect(mentionedIn('- <@U7|Ingo> asked, <@U8> and <@U7|Ingo> agreed')).toEqual(['U7', 'U8']);
   });
 });

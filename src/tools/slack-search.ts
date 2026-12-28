@@ -10,8 +10,8 @@ import { mentionedIn, personRef, renderSlackText, tsLabel, type RenderMsg } from
 import { slackFileRefs } from '../context/normalize.js';
 import { registerExternalFiles } from '../files/store.js';
 import { contextFileLabel, sanitizeFileName, type ContextFile } from '../files/format.js';
-import { renderResultPeople } from '../context/people.js';
-import { getUserInfos } from '../context/users.js';
+import { peopleNote } from '../context/people.js';
+import { getUserInfos, namesOf } from '../context/users.js';
 import { isHiddenMessage } from '../pipeline/guidelines.js';
 import { log } from '../log.js';
 import { channelFromSlack } from './directory/fields.js';
@@ -515,14 +515,13 @@ registerTool({
       const { matches: pub, skipped } = await searchPublicMatches(query, sort, o);
       if (!pub.length) return withBudget(`No public-channel results for "${query}".`, skipped, n);
       const infos = await getUserInfos(searchUserIds(pub), { priority: o.priority, maxWaitMs: o.maxWaitMs, onWait: o.onWait, signal: o.signal });
-      const names = new Map([...infos].map(([id, u]) => [id, u.name]));
+      const names = namesOf(infos);
       // Files get ids only on the results that fit the output (a first pass with placeholders says which).
       const fits = formatSearchMatches(pub, names, MAX_OUTPUT_CHARS, new Map()).shown;
       const files = await registerSearchFiles(ctx.threadId, pub.slice(0, fits));
       const { text, shown } = formatSearchMatches(pub, names, MAX_OUTPUT_CHARS, files);
       // Everyone the shown results name (authors and mentions), once each however many results they're in.
-      const people = renderResultPeople(mentionedIn(text), infos);
-      const body = `Results for "${query}" (${shown} shown, public channels only):\n${text}${people ? `\n\nPeople in these results (pronouns, title; user-written):\n${people}` : ''}`;
+      const body = `Results for "${query}" (${shown} shown, public channels only):\n${text}${peopleNote(mentionedIn(text), infos)}`;
       return withBudget(untrusted('slack search', body), skipped, n);
     };
     // A subagent run's background queue: a search that can't get a slot soon is queued there instead of stalling the step.
