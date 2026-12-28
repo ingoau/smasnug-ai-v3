@@ -4,14 +4,14 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { generateText, streamText } from 'ai';
+import { generateText, stepCountIs, streamText, tool } from 'ai';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { env } from '../config.js';
-import { forOpenAI } from './clients.js';
 import { resetModelsConfig, SLOTS } from './config.js';
 import { resetProviderCooldowns, slotInfo, slotModel } from './index.js';
 
-/** A stand-in for all three kinds of endpoint: records the requests, fails the models it is told to. */
+/** Stand-in for Anthropic, OpenRouter and Chat Completions. Direct OpenAI tests stub fetch below. */
 let server: Server;
 let base: string;
 let seen: { url: string; headers: IncomingMessage['headers']; body: any }[] = [];
@@ -77,6 +77,7 @@ const configure = (front: string[]) => {
         an: { api: 'anthropic', url: `${base}/an`, keyEnv: 'TEST_AN_KEY' },
         or: { api: 'openrouter', url: `${base}/or`, keyEnv: 'TEST_OR_KEY' },
         oa: { api: 'openai', url: `${base}/oa` },
+        direct: { api: 'openai', url: 'https://api.openai.com/v1', keyEnv: 'TEST_OA_KEY' },
         open: { api: 'anthropic', url: `${base}/open` },
       },
       models: {
@@ -84,6 +85,8 @@ const configure = (front: string[]) => {
         'haiku-or': { endpoint: 'or', id: 'anthropic/claude-haiku-5.5', fallbackFooter: true },
         luna: { endpoint: 'or', id: 'openai/gpt-6-luna', fallbackFooter: true },
         quiet: { endpoint: 'oa', id: 'quiet' },
+        sol: { endpoint: 'direct', id: 'gpt-6.2-sol' },
+        astra: { endpoint: 'direct', id: 'gpt-6.3-astra' },
         'thinker-an': { endpoint: 'an', id: 'claude-thinker', timeoutSec: 1 },
         'thinker-or': { endpoint: 'or', id: 'anthropic/claude-thinker', timeoutSec: 1 },
         keyless: { endpoint: 'open', id: 'claude-local-1' },
@@ -99,6 +102,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'models-'));
   vi.stubEnv('TEST_AN_KEY', 'an-key');
   vi.stubEnv('TEST_OR_KEY', 'or-key');
+  vi.stubEnv('TEST_OA_KEY', 'oa-key');
   vi.stubEnv('ANTHROPIC_API_KEY', 'must-not-leak');
   seen = [];
   failing = {};
@@ -106,6 +110,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   rmSync(dir, { recursive: true });
   (env as any).MODELS_FILE = saved;
   resetModelsConfig();
@@ -192,10 +197,70 @@ describe('slotInfo', () => {
   });
 });
 
-describe('forOpenAI', () => {
-  it('uses the new token limit field, and drops sampling when the model reasons', () => {
-    expect(forOpenAI({ model: 'm', max_tokens: 5, temperature: 0, top_p: 1, reasoning_effort: 'low' })).toEqual({ model: 'm', max_completion_tokens: 5, reasoning_effort: 'low' });
-    expect(forOpenAI({ model: 'm', temperature: 0, reasoning_effort: 'none' })).toEqual({ model: 'm', temperature: 0, reasoning_effort: 'none' });
-    expect(forOpenAI({ model: 'm', max_tokens: 5, temperature: 0 })).toEqual({ model: 'm', max_completion_tokens: 5, temperature: 0 });
+describe('direct OpenAI Responses', () => {
+  const tools = { lookup: tool({ inputSchema: z.object({ query: z.string().optional() }), execute: async () => 'found' }) };
+  const lookup = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'lookup', arguments: '{}', status: 'completed' };
+  const message = { type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text: 'done', annotations: [] }] };
+  const response = { id: 'resp_1', created_at: 1, usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 } };
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      seen.push({ url, headers: Object.fromEntries(new Headers(init.headers)), body });
+      if (body.stream) {
+        const events = [
+          { type: 'response.created', response: { ...response, model: body.model } },
+          { type: 'response.output_item.added', output_index: 0, item: { ...lookup, arguments: '', status: 'in_progress' } },
+          { type: 'response.function_call_arguments.delta', output_index: 0, item_id: lookup.id, delta: lookup.arguments },
+          { type: 'response.output_item.done', output_index: 0, item: lookup },
+          { type: 'response.completed', response },
+        ];
+        return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+      }
+      const output = seen.length === 1 ? [
+        { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'encrypted' },
+        lookup,
+      ] : [message];
+      return Response.json({ ...response, model: body.model, output });
+    });
+  });
+
+  it('runs Sol with low effort and replays the tool call and encrypted reasoning without server storage', async () => {
+    configure(['sol']);
+    const llm = slotModel('front');
+    const result = await generateText({
+      model: llm.model, prompt: 'hi', tools, stopWhen: stepCountIs(2), maxRetries: 0, maxOutputTokens: 500,
+      temperature: 0, topP: 1, providerOptions: llm.options({ effort: 'low', parallelToolCalls: false }),
+    });
+    expect(result.text).toBe('done');
+    expect(seen[0]).toMatchObject({
+      url: 'https://api.openai.com/v1/responses', headers: { authorization: 'Bearer oa-key' },
+      body: {
+        model: 'gpt-6.2-sol', store: false, reasoning: { effort: 'low' }, include: ['reasoning.encrypted_content'],
+        tools: [{ type: 'function', name: 'lookup', strict: false }], parallel_tool_calls: false, max_output_tokens: 500,
+      },
+    });
+    expect(seen[0]!.body.temperature).toBeUndefined();
+    expect(seen[0]!.body.top_p).toBeUndefined();
+    expect(seen[1]!.body.input).toMatchObject([
+      { role: 'user' },
+      { type: 'reasoning', encrypted_content: 'encrypted' },
+      { type: 'function_call', call_id: 'call_1', name: 'lookup' },
+      { type: 'function_call_output', call_id: 'call_1', output: 'found' },
+    ]);
+  });
+
+  it('streams Astra at the slot effort with required tools', async () => {
+    configure(['astra']);
+    const llm = slotModel('front');
+    const result = streamText({
+      model: llm.model, prompt: 'hi', tools, toolChoice: 'required', maxRetries: 0,
+      providerOptions: llm.options({ parallelToolCalls: true }),
+    });
+    expect(await result.toolResults).toMatchObject([{ toolName: 'lookup', output: 'found' }]);
+    expect(seen[0]).toMatchObject({
+      url: 'https://api.openai.com/v1/responses',
+      body: { model: 'gpt-6.3-astra', stream: true, reasoning: { effort: 'medium' }, tool_choice: 'required', parallel_tool_calls: true },
+    });
   });
 });

@@ -28,13 +28,13 @@ works too, but an editor that replaces the file on save leaves the container wit
 | Field | |
 |---|---|
 | `api` | The request format, see below |
-| `url` | Base URL, without `/chat/completions` or `/messages`, and without a query string |
+| `url` | Base URL, without `/responses`, `/chat/completions` or `/messages`, and without a query string |
 | `keyEnv` | Name of the environment variable that holds the API key. The key itself never goes in the file. Leave it out for a server that needs no key |
 
 | `api` | For |
 |---|---|
 | `anthropic` | The Anthropic API, and servers that copy it |
-| `openai` | OpenAI-style chat completions: OpenAI, Groq, vLLM, Ollama… |
+| `openai` | Responses API for `https://api.openai.com/v1` (with `store: false`), Chat Completions for other hosts such as Groq, vLLM and Ollama |
 | `openrouter` | OpenAI-style plus OpenRouter's extras: OpenRouter and Hack Club AI |
 
 Use `openrouter`, not `openai`, for Claude on OpenRouter or Hack Club AI: the plain format has no way to mark what to cache or

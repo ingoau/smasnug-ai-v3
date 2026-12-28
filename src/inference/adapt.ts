@@ -21,7 +21,7 @@ export function modelOptions(s: ModelSettings): { [SETTINGS_KEY]: Record<string,
 
 /** How to talk to a model: its endpoint's request format, whether it is a Claude model, whether it takes an effort. */
 export interface Dialect {
-  api: Api;
+  api: Api | 'responses';
   claude: boolean;
   reasoning: boolean;
 }
@@ -69,6 +69,15 @@ export function adaptCall(options: CallOptions, d: Dialect): CallOptions {
       usage: { include: true },
       ...(s.parallelToolCalls !== undefined ? { parallel_tool_calls: s.parallelToolCalls } : {}),
       ...rest.openrouter,
+    };
+  } else if (d.api === 'responses') {
+    providerOptions.openai = {
+      // Replay history locally, including encrypted reasoning between tool calls.
+      store: false,
+      reasoningSummary: null,
+      ...(effort ? { reasoningEffort: effort } : {}),
+      ...(s.parallelToolCalls !== undefined && options.tools?.length ? { parallelToolCalls: s.parallelToolCalls } : {}),
+      ...rest.openai,
     };
   } else {
     providerOptions[OPENAI_OPTIONS_KEY] = {
@@ -125,7 +134,7 @@ function forPlainChat(prompt: Prompt): Prompt {
   const out: Prompt = [];
   for (const m of prompt) {
     if (m.role === 'assistant') {
-      const content = m.content.filter((p) => !(p.type === 'reasoning' && (p.providerOptions?.anthropic || p.providerOptions?.openrouter)));
+      const content = m.content.filter((p) => !(p.type === 'reasoning' && (p.providerOptions?.anthropic || p.providerOptions?.openrouter || p.providerOptions?.openai)));
       if (content.length || !m.content.length) out.push({ ...m, content });
     } else if (m.role === 'tool') {
       const files: Extract<Prompt[number], { role: 'user' }>['content'] = [];
