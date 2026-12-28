@@ -307,7 +307,7 @@ async function askChannel(ctx: ToolContext, row: CodeChannel, question: string, 
   ];
   const budget = limits.askThreadMaxTokens * 4 - facts.join('\n').length;
   const transcript = fitThread(lines, '', Math.max(10_000, budget));
-  const llm = slotModel('child');
+  const llm = slotModel('child', { limitMs: limits.askThreadTimeoutMs });
   const signals = [ctx.abortSignal, signal, AbortSignal.timeout(limits.askThreadTimeoutMs)].filter((s): s is AbortSignal => !!s);
   const res = await generateText({
     model: llm.model,

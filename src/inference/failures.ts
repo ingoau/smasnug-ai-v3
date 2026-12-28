@@ -4,14 +4,19 @@ import { log } from '../log.js';
 /**
  * Hack Club AI's daily budget ($3/day per user, resets at UTC midnight) runs out with a 402, or with a 429 whose
  * message says the request "would exceed the OpenRouter top-up wait spending limit". The Anthropic API says so with a 400
- * ("Your credit balance is too low…", or a console spend limit: "…reached your specified API usage limits…"). Matched on the error text so a
- * budget 429 isn't treated as an ordinary rate limit. Kept specific: no bare "limit" / "rate limit" / "quota".
+ * ("Your credit balance is too low…", or a console spend limit: "…reached your specified API usage limits…"), OpenRouter with a
+ * 403 for a key's own limit ("Key limit exceeded"), OpenAI with a 429 (`insufficient_quota`). Matched on the error text so a
+ * budget 429 isn't treated as an ordinary rate limit. Kept specific: no bare "limit" / "rate limit" / "quota", and not a
+ * thinking budget the model rejects ("Budget 0 is invalid").
  */
 export const BUDGET_EXHAUSTED_RE =
-  /spending[ _-]limit|top[ -]?up|\bbudget\b|insufficient[ _](?:credits?|balance|funds)|out of credits?|credits? (?:exhausted|depleted)|credit balance is too low|reached your specified API usage limits/i;
+  /spending[ _-]limit|top[ -]?up|(?<!thinking |reasoning )\bbudget\b(?! -?\d)|insufficient[ _](?:credits?|balance|funds)|out of credits?|credits? (?:exhausted|depleted)|credit balance is too low|reached your specified API usage limits|key limit exceeded|insufficient_quota/i;
 
 /** An endpoint saying it doesn't have the model (OpenAI-style APIs also do this with a 400). */
 const UNKNOWN_MODEL_RE = /not a valid model|(?:unknown|no such|invalid) model|\bmodel\b.{0,120}(?:not found|does not exist|doesn't exist)/i;
+
+/** OpenRouter's 404 for one request the model can't take (an image, a parameter): the model itself is there. */
+const UNSUPPORTED_REQUEST_RE = /no endpoints found that (?:support|can handle)/i;
 
 export type ProviderFailureKind = 'budget' | 'rate_limit' | 'auth' | 'unknown_model' | 'timeout' | 'other';
 
@@ -52,10 +57,13 @@ export function classifyProviderFailure(f: { status?: number; text?: string; ret
   return { kind: 'other', scope: 'model', until: now, reason: status ? `HTTP ${status}` : 'error' };
 }
 
-/** HTTP status of an AI SDK APICallError, or the numeric `code` of an OpenRouter error object / stream error part. */
+/**
+ * HTTP status of an AI SDK APICallError, or the numeric `code` of an OpenRouter error object / stream error part. An
+ * error in the body of an HTTP 200 counts as what the body says (`data` is the error object then).
+ */
 export function errorStatus(err: unknown): number | undefined {
-  const e = err as { statusCode?: unknown; status?: unknown; code?: unknown; data?: { error?: { code?: unknown } } } | null;
-  for (const v of [e?.statusCode, e?.status, e?.data?.error?.code, e?.code]) if (typeof v === 'number') return v;
+  const e = err as { statusCode?: unknown; status?: unknown; code?: unknown; data?: { code?: unknown; error?: { code?: unknown } } } | null;
+  for (const v of [e?.statusCode, e?.status, e?.data?.error?.code, e?.data?.code, e?.code]) if (typeof v === 'number' && v >= 400) return v;
   return undefined;
 }
 
@@ -110,7 +118,8 @@ export function classifyModelError(err: unknown, now = Date.now()): ProviderFail
   const f = classifyProviderError(err, now);
   if (f.kind !== 'other') return f;
   const status = errorStatus(err);
-  if (status === 404 || (status === 400 && UNKNOWN_MODEL_RE.test(errorText(err)))) {
+  const text = errorText(err);
+  if ((status === 404 && !UNSUPPORTED_REQUEST_RE.test(text)) || (status === 400 && UNKNOWN_MODEL_RE.test(text))) {
     return { kind: 'unknown_model', scope: 'model', until: now + 10 * 60_000, reason: `HTTP ${status} (the endpoint doesn't have this model)` };
   }
   return f;

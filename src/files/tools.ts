@@ -153,7 +153,7 @@ export async function readFile(ctx: ToolContext, fileId: string, offset = 0): Pr
 /** The answering call of ask_file (tests replace it). */
 export const fileAnswerer = {
   answer: async (o: { messages: ModelMessage[]; abortSignal: AbortSignal; ctx: ToolContext }): Promise<string> => {
-    const llm = slotModel('files');
+    const llm = slotModel('files', { limitMs: limits.askFileTimeoutMs });
     const res = await generateText({
       model: llm.model,
       system: askFileSystemPrompt(),

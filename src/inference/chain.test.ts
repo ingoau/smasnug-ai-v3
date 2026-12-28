@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LanguageModelV4 } from '@openrouter/ai-sdk-provider';
 import { ModelChain, type Candidate } from './chain.js';
 import { ProviderCooldown } from './failures.js';
+import { watchedFetch } from './liveness.js';
 
 type Part = { type: string; [k: string]: unknown };
 type Impl = Partial<Pick<LanguageModelV4, 'doGenerate' | 'doStream'>>;
@@ -111,6 +112,16 @@ describe('ModelChain', () => {
     expect(await text(chain(a, b))).toBe('b');
   });
 
+  it('a model that is cooling down is still better than none', async () => {
+    const list = () => {
+      const [a, b] = [cand('a', fails(httpError(503))), cand('b', says('b'))];
+      b.cooldowns.endpoint.note({ kind: 'budget', scope: 'endpoint', until: Date.now() + 3_600_000, reason: '' });
+      return [a, b] as [Candidate, ...Candidate[]];
+    };
+    expect(await text(chain(...list()))).toBe('b');
+    expect(await read(chain(...list()))).toContain('text-delta:b');
+  });
+
   it('goes back to a model for new runs once its cooldown is over', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-10-07T21:30:00Z'));
@@ -184,6 +195,43 @@ describe('ModelChain', () => {
     const alone = expect(chain(cand('a', hangs)).doGenerate(opts)).rejects.toThrow('a: no output for 2s');
     await vi.advanceTimersByTimeAsync(2000);
     await alone;
+  });
+
+  it('waits longer for a stream that is alive without output, but not forever', async () => {
+    vi.useFakeTimers();
+    // Keep-alives the provider doesn't pass on: only watchedFetch sees them.
+    const alive = (answerAfter: number) => ({
+      doStream: async () => {
+        vi.stubGlobal('fetch', async () => {
+          const body = new ReadableStream<Uint8Array>({ start: (c) => void setInterval(() => c.enqueue(new Uint8Array(1)), 500) });
+          return new Response(body);
+        });
+        const res = await watchedFetch('http://x');
+        void res.body!.pipeTo(new WritableStream());
+        return {
+          stream: new ReadableStream<any>({
+            start: (c) => void setTimeout(() => (c.enqueue({ type: 'text-delta', id: '1', delta: 'a' }), c.close()), answerAfter),
+          }),
+        } as any;
+      },
+    });
+    const thinks = read(chain(cand('a', alive(3500)), cand('b', says('b'))));
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(await thinks).toEqual(['text-delta:a']);
+    const stuck = read(chain(cand('a', alive(60_000)), cand('b', says('b'))));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(await stuck).toContain('text-delta:b');
+    vi.unstubAllGlobals();
+  });
+
+  it("shares out the caller's time limit, so a hung model leaves some for the next", async () => {
+    vi.useFakeTimers();
+    const a = cand('a', hangs);
+    const signal = new AbortController().signal;
+    const p = text(new ModelChain([a, cand('b', says('b'))], 900), { ...opts, abortSignal: signal });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await p).toBe('b');
+    expect(a.cooldowns.model.active()).toBe(true);
   });
 
   it('leaves a stream alone once it produces output, however slow', async () => {

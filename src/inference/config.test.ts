@@ -75,13 +75,14 @@ describe('parseModelsFile', () => {
       file((f) => {
         f.endpoints.anthropic.api = 'gemini';
         f.endpoints.openrouter.url = 'openrouter.ai';
+        f.endpoints.hackclub.url = 'https://x.test/v1?version=1';
         f.models.haiku.footer = true;
         f.slots.child.models = [];
         delete f.slots.yesno;
         f.slots.extra = { models: ['haiku'] };
       }),
     ).join('\n');
-    for (const where of ['endpoints.anthropic.api', 'endpoints.openrouter.url', 'models.haiku', 'slots.child.models', 'slots.yesno', 'slots: ']) expect(bad).toContain(where);
+    for (const where of ['endpoints.anthropic.api', 'endpoints.openrouter.url', 'endpoints.hackclub.url', 'models.haiku', 'slots.child.models', 'slots.yesno', 'slots: ']) expect(bad).toContain(where);
     expect(problems([])[0]).toMatch(/^file: /);
   });
 });

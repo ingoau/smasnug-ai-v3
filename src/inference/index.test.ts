@@ -26,6 +26,29 @@ function answer(url: string, body: any): string {
   return chunk({ choices: [{ index: 0, delta: { role: 'assistant', content: text } }] }) + chunk({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + chunk({ choices: [], usage }) + 'data: [DONE]\n\n';
 }
 
+/** Hidden thinking: the block opens, then only keep-alives (`ping` events, SSE comments) until the answer. */
+async function think(url: string, body: any, write: (s: string) => void): Promise<void> {
+  const an = url.endsWith('/messages');
+  const event = (e: { type: string; [k: string]: unknown }) => write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+  if (an) {
+    event({ type: 'message_start', message: { id: 'm', type: 'message', role: 'assistant', model: body.model, content: [], usage: { input_tokens: 3, output_tokens: 0 } } });
+    event({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } });
+  }
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (an) event({ type: 'ping' });
+    else write(': OPENROUTER PROCESSING\n\n');
+  }
+  if (!an) return write(answer(url, body));
+  event({ type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 's' } });
+  event({ type: 'content_block_stop', index: 0 });
+  event({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } });
+  event({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: `from ${body.model}` } });
+  event({ type: 'content_block_stop', index: 1 });
+  event({ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } });
+  event({ type: 'message_stop' });
+}
+
 beforeAll(async () => {
   server = createServer(async (req, res) => {
     let raw = '';
@@ -34,6 +57,7 @@ beforeAll(async () => {
     seen.push({ url: req.url!, headers: req.headers, body });
     const status = failing[body.model];
     res.writeHead(status ?? 200, { 'content-type': body.stream && !status ? 'text/event-stream' : 'application/json' });
+    if (body.model.endsWith('thinker')) return void think(req.url!, body, (s) => res.write(s)).then(() => res.end());
     res.end(status ? JSON.stringify({ error: { message: 'nope', code: status } }) : answer(req.url!, body));
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -60,6 +84,8 @@ const configure = (front: string[]) => {
         'haiku-or': { endpoint: 'or', id: 'anthropic/claude-haiku-5.5', fallbackFooter: true },
         luna: { endpoint: 'or', id: 'openai/gpt-6-luna', fallbackFooter: true },
         quiet: { endpoint: 'oa', id: 'quiet' },
+        'thinker-an': { endpoint: 'an', id: 'claude-thinker', timeoutSec: 1 },
+        'thinker-or': { endpoint: 'or', id: 'anthropic/claude-thinker', timeoutSec: 1 },
         keyless: { endpoint: 'open', id: 'claude-local-1' },
       },
       slots: { ...Object.fromEntries(SLOTS.map((s) => [s, slot])), front: { models: front, effort: 'medium' } },
@@ -139,6 +165,15 @@ describe('slotModel', () => {
       expect([llm.servedId, llm.fallbackName]).toEqual([id, null]);
     }
   });
+
+  it('leaves a model that is thinking alone, although nothing of it is streamed', async () => {
+    for (const [key, id] of [['thinker-an', 'claude-thinker'], ['thinker-or', 'anthropic/claude-thinker']] as const) {
+      configure([key, 'quiet']);
+      const llm = slotModel('front');
+      expect(await streamText({ model: llm.model, prompt: 'hi', providerOptions: llm.options() }).text).toBe(`from ${id}`);
+      expect(llm.servedId).toBe(id);
+    }
+  }, 30_000);
 
   it('new runs know what earlier ones found out', async () => {
     configure(['haiku', 'luna']);

@@ -74,6 +74,8 @@ export function gateDecisionReason(r: GateResult, threshold: number): string {
 /** Decisions models answer typed questions through OpenRouter's (alpha) Decisions API, not chat/completions. */
 const DECISIONS_URL = 'https://openrouter.ai/api/alpha/decisions';
 const DECISIONS_TIMEOUT_MS = 1500;
+/** For the whole call to the fallback chat models. */
+const CHAT_TIMEOUT_MS = 15_000;
 
 /** The gate as one typed yes/no question (same criteria as the chat-model prompt in gate-prompt.ts). */
 export function decisionsRequest(opts: { model: string; context: string; newMessages: string; botName: string; note?: string }) {
@@ -189,7 +191,7 @@ export async function runGate(opts: {
       fallback = { fallback: d.message.slice(0, 200), fallbackKind: d.kind, fallbackAfterMs: Date.now() - started };
     }
   }
-  const llm = slotModel('yesno');
+  const llm = slotModel('yesno', { limitMs: CHAT_TIMEOUT_MS });
   try {
     const res = await generateText({
       model: llm.model,
@@ -203,7 +205,7 @@ export async function runGate(opts: {
       maxOutputTokens: 16,
       temperature: 0,
       maxRetries: 1,
-      abortSignal: opts.abortSignal ?? AbortSignal.timeout(15_000),
+      abortSignal: opts.abortSignal ?? AbortSignal.timeout(CHAT_TIMEOUT_MS),
     });
     // A yes/no has no score to nudge: only the strongest signal (the message opens by @mentioning someone else)
     // turns a yes into a no. The others are logged.

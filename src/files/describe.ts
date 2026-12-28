@@ -16,6 +16,7 @@ import { setDescription, type FileMeta } from './store.js';
 
 const TEXT_SAMPLE_CHARS = 8000;
 const CLAIM_TTL_S = 600;
+const TIMEOUT_MS = 30_000;
 
 export interface DescribeInput {
   meta: FileMeta;
@@ -42,7 +43,7 @@ async function generateWithModel(input: DescribeInput): Promise<string> {
       },
     ];
   }
-  const llm = slotModel('files');
+  const llm = slotModel('files', { limitMs: TIMEOUT_MS });
   const res = await generateText({
     model: llm.model,
     system: describeFileSystemPrompt(),
@@ -50,7 +51,7 @@ async function generateWithModel(input: DescribeInput): Promise<string> {
     providerOptions: llm.options({ effort: 'none' }),
     maxOutputTokens: 120,
     maxRetries: 1,
-    abortSignal: AbortSignal.timeout(30_000),
+    abortSignal: AbortSignal.timeout(TIMEOUT_MS),
   });
   void recordModelUsage({
     userId: input.userId,

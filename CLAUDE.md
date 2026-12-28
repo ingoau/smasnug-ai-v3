@@ -11,7 +11,8 @@ TypeScript (ESM, NodeNext — imports use `.js` suffix), Node 22+, pnpm. AI SDK 
 
 Models (`src/inference/`, `docs/models.md`): never name a model in code; ask for a slot (`front`, `child`, `sandbox`, `yesno`,
 `files`, `background`): `const llm = slotModel('child')`, then `model: llm.model`, `providerOptions: llm.options({...})` (never provider
-keys: `adaptCall` translates them per endpoint) and `recordModelUsage({ model: llm.servedId })`. One `llm` per job or agent run.
+keys: `adaptCall` translates them per endpoint) and `recordModelUsage({ model: llm.servedId })`. One `llm` per job or agent run; a job that
+aborts its call after a time passes that too (`slotModel('files', { limitMs })`).
 The per-deployment models file (`MODELS_FILE`, default `models.json`, else `models.example.json`) says which models a slot uses, on which
 endpoints, what it falls back through, and its reasoning effort. By default: Claude Haiku 5.5 (Sonnet 5.5 for `sandbox`: children that have
 used a sandbox, from their next run) on Hack Club AI (`HACKCLUB_AI_KEY`, an OpenRouter proxy, free up to $3/day) → the Anthropic API

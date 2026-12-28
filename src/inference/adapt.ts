@@ -48,6 +48,7 @@ const CACHE = { type: 'ephemeral' } as const;
  *    (covers the tools before it) and the last message's last part, so each agent step reads the previous step's prefix
  *    from cache. Part-level on purpose: the OpenRouter provider copies a message-level one onto every tool result of a
  *    tool message (5+ breakpoints after parallel calls, over Anthropic's 4). It reads `anthropic.cacheControl` too;
+ *  - tool call ids another model made up are rewritten to what Anthropic accepts;
  *  - Anthropic API: a replayed thinking block whose history changed is dropped instead of failing the request.
  */
 export function adaptCall(options: CallOptions, d: Dialect): CallOptions {
@@ -83,13 +84,22 @@ export function adaptCall(options: CallOptions, d: Dialect): CallOptions {
   const { temperature: _t, topP: _p, topK: _k, ...base } = call;
   return {
     ...base,
-    ...(d.api === 'openai' ? {} : { prompt: withCacheBreakpoints(call.prompt) }),
+    ...(d.api === 'openai' ? {} : { prompt: withCacheBreakpoints(withClaudeToolIds(call.prompt)) }),
     ...(options.maxOutputTokens !== undefined ? { maxOutputTokens: Math.max(options.maxOutputTokens, CLAUDE_MIN_OUTPUT_TOKENS) } : {}),
     ...(options.toolChoice?.type === 'required' ? { toolChoice: { type: 'auto' } } : {}),
   };
 }
 
 type Prompt = CallOptions['prompt'];
+
+/** Anthropic rejects tool call ids with other characters, such as the `functions.name:0` some models use. */
+function withClaudeToolIds(prompt: Prompt): Prompt {
+  const fix = <T>(p: T): T => {
+    const id = (p as { toolCallId?: unknown }).toolCallId;
+    return typeof id === 'string' && /[^\w-]/.test(id) ? { ...p, toolCallId: id.replace(/[^\w-]/g, '_') } : p;
+  };
+  return prompt.map((m) => (m.role === 'assistant' || m.role === 'tool' ? ({ ...m, content: (m.content as unknown[]).map(fix) } as typeof m) : m));
+}
 
 function withCacheBreakpoints(prompt: Prompt): Prompt {
   const cache = <T extends { providerOptions?: Record<string, any> }>(x: T): T => ({ ...x, providerOptions: { ...x.providerOptions, anthropic: { ...x.providerOptions?.anthropic, cacheControl: CACHE } } });

@@ -4,17 +4,19 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createOpenRouter, type LanguageModelV4 } from '@openrouter/ai-sdk-provider';
 import { adaptCall, OPENAI_OPTIONS_KEY } from './adapt.js';
 import type { ModelDef } from './config.js';
+import { watchedFetch } from './liveness.js';
 
 /** For endpoints without a key: left out, two of the clients would send ANTHROPIC_API_KEY / OPENROUTER_API_KEY to any URL. */
 const NO_KEY = 'none';
 
 function rawClient(m: ModelDef): LanguageModelV4 {
   const { api, url, apiKey } = m.endpoint;
-  if (api === 'anthropic') return createAnthropic({ baseURL: url, apiKey: apiKey ?? NO_KEY })(m.id);
-  if (api === 'openrouter') return createOpenRouter({ baseURL: url, apiKey: apiKey ?? NO_KEY })(m.id);
+  if (api === 'anthropic') return createAnthropic({ baseURL: url, apiKey: apiKey ?? NO_KEY, fetch: watchedFetch })(m.id);
+  if (api === 'openrouter') return createOpenRouter({ baseURL: url, apiKey: apiKey ?? NO_KEY, fetch: watchedFetch })(m.id);
   return createOpenAICompatible({
     name: OPENAI_OPTIONS_KEY,
     baseURL: url,
+    fetch: watchedFetch,
     ...(apiKey ? { apiKey } : {}),
     includeUsage: true,
     supportsStructuredOutputs: true,

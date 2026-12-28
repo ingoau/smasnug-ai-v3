@@ -3,6 +3,7 @@ dist
 .env
 .env.*
 !.env.example
+models.json
 .git
 .cache
 .claude

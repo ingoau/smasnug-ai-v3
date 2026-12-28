@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
 const Env = z.object({
-  OPENROUTER_KEY: z.string().min(1),
+  /** OpenRouter, for the relevance gate and connector check (GATE_MODEL) and for chat models on it (MODELS_FILE). */
+  OPENROUTER_KEY: z.string().optional(),
   DATABASE_URL: z.string().default('postgres://smasnug:smasnug@localhost:5433/smasnug'),
   REDIS_URL: z.string().default('redis://localhost:6380'),
   SLACK_APP_TOKEN: z.string().optional(),
@@ -127,6 +128,9 @@ const Env = z.object({
    */
   BROWSER_DENY_DOMAINS: z.string().optional(),
   BROWSER_ALLOW_DOMAINS: z.string().optional(),
+}).refine((e) => e.OPENROUTER_KEY || e.GATE_MODEL === 'luna', {
+  path: ['OPENROUTER_KEY'],
+  message: 'needed for the relevance gate (GATE_MODEL=luna uses the `yesno` models instead)',
 });
 
 export const env = Env.parse(process.env);

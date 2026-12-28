@@ -2,6 +2,7 @@
 import type { LanguageModelV4 } from '@openrouter/ai-sdk-provider';
 import type { CallOptions } from './adapt.js';
 import { classifyModelError, errorStatus, errorText, ModelTimeout, type ProviderCooldown } from './failures.js';
+import { onBytesDuring } from './liveness.js';
 import { log } from '../log.js';
 
 type GenerateResult = Awaited<ReturnType<LanguageModelV4['doGenerate']>>;
@@ -12,9 +13,15 @@ export interface Candidate {
   model: LanguageModelV4;
   /** Shared by every model on the endpoint (a budget is per key) / by every use of this model on it. */
   cooldowns: { endpoint: ProviderCooldown; model: ProviderCooldown };
-  /** Longest it may go without producing anything; a call that isn't streamed gets twice that for the whole answer. */
+  /** Longest a stream may be dead silent before its first output; a call that isn't streamed gets twice that for the whole answer. */
   timeoutMs: number;
 }
+
+/** A stream that is alive but has no output yet (thinking, or stuck behind keep-alives) gets this many times `timeoutMs`. */
+const THINKING_FACTOR = 4;
+
+/** With a job's time limit: how much of what is left one model gets while there are others to try after it. */
+const LIMIT_SHARE = 2 / 3;
 
 /**
  * Stream parts that come before any model output; an error (or a content-filter finish) before the first other part
@@ -27,32 +34,47 @@ const OUTPUT_CONTENT = new Set(['text', 'tool-call', 'reasoning', 'file']);
 
 const skipUntil = (c: Candidate) => Math.max(c.cooldowns.endpoint.skipUntil, c.cooldowns.model.skipUntil);
 
-/** Aborts an attempt that produces nothing for `ms`. `race` also ends the wait if the model ignores the abort. */
+/**
+ * Aborts an attempt that shows no sign of life (`alive`) for `silentMs`, or isn't done after `totalMs`. `race` also ends
+ * the wait if the model ignores the abort.
+ */
 class Watchdog {
   private readonly ctrl = new AbortController();
-  private timer: NodeJS.Timeout | undefined;
+  private readonly silentMs: number | undefined;
+  private silence: NodeJS.Timeout | undefined;
+  private readonly total: NodeJS.Timeout;
+  private stopped = false;
   private readonly expired: Promise<never>;
   private expire!: (err: Error) => void;
   readonly signal: AbortSignal;
 
-  constructor(private readonly modelId: string, private readonly ms: number, outer: AbortSignal | undefined) {
+  constructor(private readonly modelId: string, limits: { silentMs?: number; totalMs: number }, outer: AbortSignal | undefined) {
     this.signal = outer ? AbortSignal.any([outer, this.ctrl.signal]) : this.ctrl.signal;
     this.expired = new Promise<never>((_, reject) => (this.expire = reject));
     this.expired.catch(() => {});
-    this.reset();
+    this.silentMs = limits.silentMs;
+    this.total = this.after(limits.totalMs);
+    this.alive();
   }
 
-  reset(): void {
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      const err = new ModelTimeout(this.modelId, this.ms);
+  private after(ms: number): NodeJS.Timeout {
+    return setTimeout(() => {
+      const err = new ModelTimeout(this.modelId, ms);
       this.expire(err);
       this.ctrl.abort(err);
-    }, this.ms);
+    }, ms);
   }
 
+  readonly alive = (): void => {
+    if (this.stopped || this.silentMs === undefined) return;
+    clearTimeout(this.silence);
+    this.silence = this.after(this.silentMs);
+  };
+
   stop(): void {
-    clearTimeout(this.timer);
+    this.stopped = true;
+    clearTimeout(this.silence);
+    clearTimeout(this.total);
   }
 
   race<T>(p: PromiseLike<T>): Promise<T> {
@@ -72,7 +94,8 @@ export class ModelChain<C extends Candidate> implements LanguageModelV4 {
   readonly supportedUrls = {};
   private answered: C | null = null;
 
-  constructor(private readonly candidates: readonly [C, ...C[]]) {}
+  /** `limitMs`: the time limit the caller puts on a call that isn't streamed, shared out so a hung model leaves some for the next. */
+  constructor(private readonly candidates: readonly [C, ...C[]], private readonly limitMs?: number) {}
 
   /** The model that answered the latest call; before the first one, the first in the list. */
   get current(): C {
@@ -88,30 +111,31 @@ export class ModelChain<C extends Candidate> implements LanguageModelV4 {
   }
 
   /**
-   * What to try for one call: the current model, the ones after it, then the ones before it, leaving out those cooling
-   * down (also one whose endpoint's budget ran out during this call). If all are, every one of them, soonest back first.
+   * What to try for one call: the current model, the ones after it, then the ones before it. Those cooling down (also
+   * one whose endpoint's budget ran out during this call) come last, soonest back first: better a long shot than none.
    */
-  private attempts(): { next(): C | undefined } {
+  private attempts(): { next(): C | undefined; more(): boolean } {
     const at = this.candidates.indexOf(this.current);
-    const all = [...this.candidates.slice(at), ...this.candidates.slice(0, at)];
-    const ready = (c: C) => skipUntil(c) <= Date.now();
-    const longShots = !all.some(ready);
-    if (longShots) all.sort((a, b) => skipUntil(a) - skipUntil(b));
+    const left = [...this.candidates.slice(at), ...this.candidates.slice(0, at)];
     return {
+      more: () => left.length > 0,
       next: () => {
-        while (all.length) {
-          const c = all.shift()!;
-          if (longShots || ready(c)) return c;
-        }
-        return undefined;
+        if (!left.length) return undefined;
+        const now = Date.now();
+        const ready = left.findIndex((c) => skipUntil(c) <= now);
+        const i = ready >= 0 ? ready : left.reduce((best, c, j) => (skipUntil(c) < skipUntil(left[best]!) ? j : best), 0);
+        return left.splice(i, 1)[0];
       },
     };
   }
 
   async doGenerate(options: CallOptions): Promise<GenerateResult> {
     const attempts = this.attempts();
+    const deadline = Date.now() + (this.limitMs ?? Infinity);
     for (let c = attempts.next()!; ; ) {
-      const dog = new Watchdog(c.model.modelId, c.timeoutMs * 2, options.abortSignal);
+      // The last model may use all the time there is: the caller's own limit ends it.
+      const share = attempts.more() ? (deadline - Date.now()) * LIMIT_SHARE : Infinity;
+      const dog = new Watchdog(c.model.modelId, { totalMs: Math.min(c.timeoutMs * 2, share) }, options.abortSignal);
       let result: GenerateResult;
       try {
         result = await dog.race(c.model.doGenerate({ ...options, abortSignal: dog.signal }));
@@ -141,11 +165,12 @@ export class ModelChain<C extends Candidate> implements LanguageModelV4 {
   async doStream(options: CallOptions): Promise<StreamResult> {
     const attempts = this.attempts();
     for (let c = attempts.next()!; ; ) {
-      const dog = new Watchdog(c.model.modelId, c.timeoutMs, options.abortSignal);
+      const dog = new Watchdog(c.model.modelId, { silentMs: c.timeoutMs, totalMs: c.timeoutMs * THINKING_FACTOR }, options.abortSignal);
       let reader: ReadableStreamDefaultReader<StreamPart> | undefined;
       let next: C | undefined;
       try {
-        const result = await dog.race(c.model.doStream({ ...options, abortSignal: dog.signal }));
+        const { model } = c;
+        const result = await dog.race(onBytesDuring(dog.alive, () => model.doStream({ ...options, abortSignal: dog.signal })));
         reader = result.stream.getReader();
         // Hold back preamble parts until output starts, so a stream that errors first can be swapped out.
         const held: StreamPart[] = [];
@@ -164,7 +189,7 @@ export class ModelChain<C extends Candidate> implements LanguageModelV4 {
           if (next) break;
           held.push(part);
           if (!PREAMBLE.has(part.type)) break;
-          dog.reset();
+          dog.alive();
         }
         if (!next) {
           if (!failed) this.answered = c;

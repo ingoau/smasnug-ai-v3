@@ -112,6 +112,16 @@ describe('adaptCall', () => {
     expect((out.prompt[3] as any).content.map((p: any) => !!p.providerOptions?.anthropic?.cacheControl)).toEqual([false, false, false, false, true]);
   });
 
+  it("Claude: rewrites another model's tool call ids, the same way in calls and results", () => {
+    const prompt = [
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'functions.x:0', toolName: 'x', input: {} }, { type: 'tool-call', toolCallId: 'toolu_1-a', toolName: 'x', input: {} }] },
+      { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'functions.x:0', toolName: 'x', output: { type: 'text', value: '' } }, { type: 'tool-result', toolCallId: 'toolu_1-a', toolName: 'x', output: { type: 'text', value: '' } }] },
+    ] as any;
+    const ids = (claude: boolean) => (adaptCall({ prompt } as any, { api: 'anthropic', claude, reasoning: true }).prompt as any[]).map((m) => m.content.map((p: any) => p.toolCallId));
+    expect(ids(true)).toEqual([['functions_x_0', 'toolu_1-a'], ['functions_x_0', 'toolu_1-a']]);
+    expect(ids(false)[0]).toEqual(['functions.x:0', 'toolu_1-a']);
+  });
+
   it('never marks a thinking block', () => {
     const out = adaptCall({ prompt: [{ role: 'assistant', content: [{ type: 'text', text: 'x' }, { type: 'reasoning', text: '' }] }] } as any, ANTHROPIC);
     expect((out.prompt[0] as any).content.map((p: any) => !!p.providerOptions?.anthropic?.cacheControl)).toEqual([true, false]);

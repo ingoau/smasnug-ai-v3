@@ -56,12 +56,13 @@ export interface SlotModel {
 
 /**
  * A slot's models, ready to call. Make one per job: an agent run keeps its own for all its steps, so it doesn't switch
- * models half-way unless it has to, and a change to the models file only affects new runs.
+ * models half-way unless it has to, and a change to the models file only affects new runs. A job that aborts its (not
+ * streamed) call after some time passes that as `limitMs`, so a model that hangs leaves time for the next one.
  */
-export function slotModel(name: SlotName): SlotModel {
+export function slotModel(name: SlotName, o: { limitMs?: number } = {}): SlotModel {
   const slot = modelsConfig().slots[name];
   const [first, ...rest] = slot.models;
-  const chain = new ModelChain<SlotCandidate>([candidate(first), ...rest.map(candidate)]);
+  const chain = new ModelChain<SlotCandidate>([candidate(first), ...rest.map(candidate)], o.limitMs);
   return {
     model: chain,
     options: (s = {}) => modelOptions({ ...(slot.effort ? { effort: slot.effort } : {}), ...s }),

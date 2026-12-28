@@ -78,7 +78,7 @@ async function summarizeConversation(o: { threadId: string; system: string; maxT
   if (!rows.length && !previous) return null;
   const rendered = rows.length ? await renderMessages(sourceThreadId, rows.map((r) => r.ts)) : '';
   const signals = [o.abortSignal, AbortSignal.timeout(limits.threadSummaryTimeoutMs)].filter((s): s is AbortSignal => !!s);
-  const llm = slotModel('background');
+  const llm = slotModel('background', { limitMs: limits.threadSummaryTimeoutMs });
   const res = await generateText({
     model: llm.model,
     system: o.system,

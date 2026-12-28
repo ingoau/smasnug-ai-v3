@@ -30,6 +30,8 @@ describe('classifyProviderFailure', () => {
     }
     // A status-less stream error that says so, too; a 5xx never is.
     expect(classifyProviderFailure({ text: HC_BUDGET_MSG }, now).kind).toBe('budget');
+    expect(classifyProviderFailure({ status: 403, text: 'Key limit exceeded (daily limit)' }, now)).toMatchObject({ kind: 'budget', scope: 'endpoint' });
+    expect(classifyProviderFailure({ status: 429, text: '{"error":{"code":"insufficient_quota"}}' }, now).kind).toBe('budget');
     expect(classifyProviderFailure({ status: 503, text: HC_BUDGET_MSG }, now).kind).toBe('other');
   });
 
@@ -60,6 +62,16 @@ describe('classifyProviderFailure', () => {
     const retry = Object.assign(httpError(429, 'Rate limit exceeded'), { responseHeaders: { 'retry-after': '3' } });
     expect(classifyProviderError(retry, now)).toMatchObject({ kind: 'rate_limit', until: now + 3_000 });
     expect(classifyProviderError(null, now).kind).toBe('other');
+    // OpenRouter: an error as the body of an HTTP 200.
+    const in200 = Object.assign(httpError(200, 'Insufficient credits'), { data: { code: 402, message: 'Insufficient credits' } });
+    expect(errorStatus(in200)).toBe(402);
+    expect(classifyProviderError(in200, now).kind).toBe('budget');
+  });
+
+  it("a rejected thinking budget isn't a spent one", () => {
+    for (const text of ['Budget 0 is invalid. This model only works in thinking mode.', 'The thinking budget is too small']) {
+      expect(classifyProviderFailure({ status: 400, text }, now).kind).toBe('other');
+    }
   });
 });
 
@@ -70,6 +82,8 @@ describe('classifyModelError', () => {
       expect(classifyModelError(httpError(400, text), now).kind).toBe('unknown_model');
     }
     expect(classifyModelError(httpError(400, 'max_tokens is too large'), now).kind).toBe('other');
+    // About this request, not the model.
+    expect(classifyModelError(httpError(404, 'No endpoints found that support image input'), now).kind).toBe('other');
     expect(classifyModelError(httpError(429), now).kind).toBe('rate_limit');
     expect(classifyModelError(new ModelTimeout('m', 90_000), now)).toMatchObject({ kind: 'timeout', scope: 'model', until: now + 60_000 });
   });

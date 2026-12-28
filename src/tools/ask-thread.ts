@@ -126,7 +126,7 @@ registerTool({
         try {
           const transcript = await renderTranscript(ctx, t, slackWaitOpts(ctx));
           const signals = [ctx.abortSignal, options?.abortSignal, AbortSignal.timeout(limits.askThreadTimeoutMs)].filter((s): s is AbortSignal => !!s);
-          const llm = slotModel('child');
+          const llm = slotModel('child', { limitMs: limits.askThreadTimeoutMs });
           const res = await generateText({
             model: llm.model,
             system: askThreadSystemPrompt(),

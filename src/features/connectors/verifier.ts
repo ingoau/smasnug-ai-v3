@@ -146,7 +146,7 @@ export async function verifyConnectorCall(req: VerifyRequest): Promise<VerifyRes
     }
   }
 
-  const llm = slotModel('yesno');
+  const llm = slotModel('yesno', { limitMs: CHAT_TIMEOUT_MS });
   try {
     const res = await generateText({
       model: llm.model,

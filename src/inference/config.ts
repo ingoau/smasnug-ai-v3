@@ -24,7 +24,7 @@ export type Api = (typeof APIS)[number];
 export const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high'] as const;
 export type Effort = (typeof EFFORTS)[number];
 
-/** How long a model may go without producing anything before the next one gets a try. */
+/** How long a model may be silent before the next one gets a try (chain.ts). */
 export const DEFAULT_TIMEOUT_SEC = 90;
 
 const ModelsFile = z.strictObject({
@@ -33,7 +33,7 @@ const ModelsFile = z.strictObject({
     z.strictObject({
       api: z.enum(APIS),
       /** Base URL, without `/messages` or `/chat/completions`. */
-      url: z.url({ protocol: /^https?$/ }),
+      url: z.url({ protocol: /^https?$/ }).refine((u) => !/[?#]/.test(u), 'must not have a query string: paths are added to its end'),
       /** Name of the environment variable with the API key. Left out: the endpoint needs no key. */
       keyEnv: z.string().min(1).optional(),
     }),

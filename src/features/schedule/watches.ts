@@ -37,6 +37,7 @@ import { formatDuration, formatInZone } from './time.js';
 export type WatchSource = 'url' | 'web_search' | 'slack_search';
 const SOURCE_LABEL: Record<WatchSource, string> = { url: 'web page', web_search: 'web search', slack_search: 'Slack search (public channels)' };
 const FINDINGS_MAX_CHARS = 6000;
+const JUDGE_TIMEOUT_MS = 30_000;
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
@@ -118,7 +119,7 @@ export const defaultDeps: WatchDeps = {
     return filterPublicMatches(res.messages?.matches ?? [], { priority: 'background', maxWaitMs: slackMaxWaitMs('background', 'read') });
   },
   async judge(o) {
-    const llm = slotModel('yesno');
+    const llm = slotModel('yesno', { limitMs: JUDGE_TIMEOUT_MS });
     const res = await generateText({
       model: llm.model,
       system: JUDGE_SYSTEM,
@@ -128,7 +129,7 @@ export const defaultDeps: WatchDeps = {
       maxOutputTokens: 200,
       temperature: 0,
       maxRetries: 1,
-      abortSignal: AbortSignal.timeout(30_000),
+      abortSignal: AbortSignal.timeout(JUDGE_TIMEOUT_MS),
     });
     void recordModelUsage({ userId: o.ownerId, threadId: o.threadId, model: llm.servedId, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens });
     return parseJudge(res.text);

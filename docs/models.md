@@ -28,7 +28,7 @@ works too, but an editor that replaces the file on save leaves the container wit
 | Field | |
 |---|---|
 | `api` | The request format, see below |
-| `url` | Base URL, without `/chat/completions` or `/messages` |
+| `url` | Base URL, without `/chat/completions` or `/messages`, and without a query string |
 | `keyEnv` | Name of the environment variable that holds the API key. The key itself never goes in the file. Leave it out for a server that needs no key |
 
 | `api` | For |
@@ -42,6 +42,12 @@ to hand Claude back its own signed thinking between tool calls.
 
 Models on an endpoint whose `keyEnv` isn't set are skipped, with a warning in the log.
 
+The relevance gate calls OpenRouter itself, so `OPENROUTER_KEY` has to be set even if no endpoint here uses it, unless
+`GATE_MODEL=luna` (then it asks the `yesno` models).
+
+The privacy policy people agree to (`PRIVACY.md`) names the AI providers the example uses. If you add others, serve your own
+version with `PRIVACY_POLICY_PATH`.
+
 ## Models
 
 | Field | |
@@ -52,15 +58,15 @@ Models on an endpoint whose `keyEnv` isn't set are skipped, with a warning in th
 | `fallbackFooter` | `true`: when this model answered instead of the slot's first one, the reply footer says so. Never shown for the first model itself, or the same model (by name) on another endpoint. Only `front` writes replies. Default `false` |
 | `claude` | Send requests the way Claude needs them. Default: whether the id looks like a Claude model |
 | `reasoning` | `false`: never send a reasoning effort, for models that reject it. Default `true` |
-| `timeoutSec` | How long it may go without producing anything before the next model gets a try. Calls that aren't streamed get twice that for the whole answer. Default 90 |
+| `timeoutSec` | How long it may be silent before the next model gets a try, see "Falling back". Default 90 |
 
 ## Slots
 
 | Slot | Used for | Needs |
 |---|---|---|
-| `front` | The front agent: everything the bot says | Tools |
-| `child` | Subagents, `ask_thread`, `ask_code_channel` | Tools |
-| `sandbox` | Subagents that have used a code sandbox, from their next run | Tools |
+| `front` | The front agent: everything the bot says | Tools, image input |
+| `child` | Subagents, `ask_thread`, `ask_code_channel` | Tools, image input |
+| `sandbox` | Subagents that have used a code sandbox, from their next run | Tools, image input |
 | `yesno` | The relevance gate and connector check when Jev isn't used, watches | |
 | `files` | File and image descriptions, `ask_file` | Image and PDF input |
 | `background` | Thread and code channel summaries, memory, titles, failure review, auto-DJ | Structured output |
@@ -83,11 +89,22 @@ streamed yet. After that:
 | Silent for too long | That model | 1 minute |
 | Anything else (5xx, network, content filter) | Nothing | |
 
-If every model in a slot is being skipped, they are all tried anyway. An agent run stays on the model that answered it instead
-of going back up the list at its next step: switching loses the prompt cache and the model's reasoning so far. New runs start
-from the top. The `usage` table and the traces' steps record the model that answered.
+Skipped models go to the end of the line rather than out of it: if all the others fail, they are tried after all, soonest back
+first.
 
-"Budget spent" is recognised by the wording Hack Club AI, OpenRouter and Anthropic use (`BUDGET_EXHAUSTED_RE` in
+"Silent for too long" depends on the call:
+
+- Agent runs are streamed. A model is given up on when nothing at all arrives for `timeoutSec`. Claude thinks without
+  streaming it, and meanwhile the endpoint only sends keep-alives: then it gets up to 4 × `timeoutSec` until its first output.
+  Once it has started to answer, there is no limit of this kind.
+- Everything else gets 2 × `timeoutSec` for the whole answer. Most of those jobs have a time limit of their own (15 s for a
+  yes/no answer, up to 90 s for `ask_file` and summaries); a model then gets at most two thirds of what is left of it, so there
+  is time for the next one.
+
+An agent run stays on the model that answered it instead of going back up the list at its next step: switching loses the
+prompt cache and the model's reasoning so far. New runs start from the top. The `usage` table and the traces' steps record the model that answered.
+
+"Budget spent" is recognised by the wording Hack Club AI, OpenRouter, Anthropic and OpenAI use (`BUDGET_EXHAUSTED_RE` in
 `src/inference/failures.ts`). A provider that words it differently is still fallen back from, but tried again every time.
 
 ## Changing the file

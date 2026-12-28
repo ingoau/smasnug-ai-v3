@@ -50,7 +50,7 @@ describe.skipIf(!LIVE)('live', () => {
     expect(out.text).toContain('   > ');
   }, 30_000);
 
-  it('read_file: the model reads an image returned inside a tool result (Luna)', async () => {
+  it('read_file: the model reads an image returned inside a tool result', async () => {
     await ensureThread(threadId);
     // A public image fetched through the real download path (SLACK_FAKE allows public URLs without auth).
     const reg = await registerSlackFiles(threadId, [

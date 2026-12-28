@@ -141,7 +141,7 @@ export function shortenPrompt(o: { system: string; prompt: string }, title: stri
 
 export const titleModel = {
   async generate(o: { system: string; prompt: string }): Promise<{ text: string; model: string; inputTokens?: number; outputTokens?: number }> {
-    const llm = slotModel('background');
+    const llm = slotModel('background', { limitMs: MODEL_TIMEOUT_MS });
     const res = await generateText({
       model: llm.model,
       system: o.system,

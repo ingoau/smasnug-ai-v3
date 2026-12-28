@@ -44,6 +44,7 @@ export async function scheduleSync(channelId: string, reason: string, delayMs: n
   }).catch((err) => log.warn({ err, channelId }, 'scheduleSync failed'));
 }
 
+const PICK_TIMEOUT_MS = 60_000;
 const backoffKey = (channelId: string) => `hfm:topup-backoff:${channelId}`;
 
 /** New settings (auto DJ back on, a new vibe): try again right away. */
@@ -130,7 +131,7 @@ async function topUp(session: DjSession, status: HfmMessage, room: number, jobKe
   const avoid = [trackLabel(nowPlaying), ...queue.map(trackLabel), ...session.played, ...session.picks].filter(Boolean);
   const conversation = await recentConversation(session.originThreadId);
 
-  const llm = slotModel('background');
+  const llm = slotModel('background', { limitMs: PICK_TIMEOUT_MS });
   const res = await generateText({
     model: llm.model,
     instructions: PICKER_INSTRUCTIONS,
@@ -138,7 +139,7 @@ async function topUp(session: DjSession, status: HfmMessage, room: number, jobKe
     output: Output.object({ schema: PickSchema, name: 'songs' }),
     providerOptions: llm.options({ effort: 'low' }),
     maxRetries: 1,
-    abortSignal: AbortSignal.timeout(60_000),
+    abortSignal: AbortSignal.timeout(PICK_TIMEOUT_MS),
   });
   void recordModelUsage({ userId: session.requestedBy, model: llm.servedId, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens }).catch(() => {});
 

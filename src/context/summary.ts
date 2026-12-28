@@ -112,7 +112,7 @@ export async function processThreadSummary(job: ThreadSummaryJob, opts: { abortS
       const batch = chunkLines(lines, limits.threadSummaryChunkTokens * 4)[0]!;
       const batchEnd = batch.length === lines.length ? targetTs : batch[batch.length - 1]!.ts;
 
-      const llm = slotModel('background');
+      const llm = slotModel('background', { limitMs: limits.threadSummaryTimeoutMs });
       const signals = [opts.abortSignal, AbortSignal.timeout(limits.threadSummaryTimeoutMs)].filter((s): s is AbortSignal => !!s);
       const res = await generateText({
         model: llm.model,
