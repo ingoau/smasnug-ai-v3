@@ -342,6 +342,17 @@ export function userIdsIn(msgs: RenderMsg[]): string[] {
   return [...ids];
 }
 
+/** User ids @mentioned in a text (`<@U123>` / `<@U123|Name>`), in order, each once. */
+export function mentionedIn(text: string): string[] {
+  return [...new Set([...text.matchAll(MENTION)].map((m) => m[1]!))];
+}
+
+/** Everyone @mentioned in the messages' text (no deleted messages), most recent message first, each once. */
+export function mentionsMostRecentFirst(msgs: RenderMsg[]): string[] {
+  const sorted = msgs.filter((m) => !m.deleted).sort((a, b) => compareTs(b.ts, a.ts));
+  return [...new Set(sorted.flatMap((m) => mentionedIn(m.text ?? '')))];
+}
+
 /** Human authors (no bots, no deleted messages), most recent message first, each once. */
 export function authorsMostRecentFirst(msgs: RenderMsg[]): string[] {
   const out: string[] = [];

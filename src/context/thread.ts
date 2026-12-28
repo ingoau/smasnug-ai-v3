@@ -16,7 +16,7 @@ import { isCodeChannel } from '../features/code-channels/store.js';
 import type { StoredMessage } from '../core/types.js';
 import { log } from '../log.js';
 import type { TurnTiming } from '../core/timing.js';
-import { authorLabel, authorsMostRecentFirst, compareTs, formatMessages, formatThread, userIdsIn, type FormatEnv, type RenderMsg } from './format.js';
+import { authorLabel, authorsMostRecentFirst, compareTs, formatMessages, formatThread, mentionedIn, mentionsMostRecentFirst, userIdsIn, type FormatEnv, type RenderMsg } from './format.js';
 import { estimateRenderedChars } from '../tools/paging.js';
 import { loadThreadSummary, requestThreadSummary } from './summary.js';
 import { planHistoryWindow, type HistoryWindow } from './window.js';
@@ -40,7 +40,11 @@ export interface RenderedThreadContext {
   channelContext: string;
   /** The turn's new messages rendered the same way. */
   newMessages: string;
-  /** Human authors of the shown thread messages + new messages, most recent first, unique (bots excluded). */
+  /**
+   * Who the turn involves, most relevant first, unique: people @mentioned in the new messages, the authors of the
+   * shown thread messages + new messages (bots excluded), people mentioned earlier in the shown thread, then anyone
+   * only the thread summary names. Mentioned ids can be bots: the renderer leaves those out.
+   */
   participantIds?: string[];
   /**
    * Facts about the thread itself (renderThreadFacts): who started it and when, how many replies it has in total
@@ -268,13 +272,22 @@ export async function renderThreadContext(threadId: string, opts: { newMessageTs
     shownReplies: sel.replies.length + newMsgs.filter((m) => m.ts !== thread.threadTs && !m.deleted).length,
     codeChannel: codeChannelRoot,
   });
+  const shownSummary = summary && sel.summarised > 0 ? summary.summary : undefined;
+  const conversation = [...(sel.parent ? [sel.parent] : []), ...sel.replies, ...newMsgs];
   return {
     threadFacts,
     history: formatThread(sel, fenv),
-    ...(summary && sel.summarised > 0 ? { summary: summary.summary } : {}),
+    ...(shownSummary ? { summary: shownSummary } : {}),
     channelContext: formatMessages(channelMsgs, { ...fenv, maxChars: CHANNEL_CHARS }),
     newMessages: formatMessages(newMsgs, { ...fenv, maxChars: NEW_CHARS }),
-    participantIds: authorsMostRecentFirst([...(sel.parent ? [sel.parent] : []), ...sel.replies, ...newMsgs]),
+    participantIds: [
+      ...new Set([
+        ...mentionsMostRecentFirst(newMsgs),
+        ...authorsMostRecentFirst(conversation),
+        ...mentionsMostRecentFirst(conversation),
+        ...mentionedIn(shownSummary ?? ''),
+      ]),
+    ],
   };
 }
 
