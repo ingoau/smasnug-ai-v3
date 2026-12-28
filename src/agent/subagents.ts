@@ -9,7 +9,7 @@ import { appendEvent, shortId } from '../core/events.js';
 import { enqueue, QUEUE } from '../core/queues.js';
 import { takeLimit } from '../features/guard.js';
 import { requestTurn } from '../pipeline/scheduler.js';
-import { MODELS } from '../models.js';
+import { slotInfo } from '../inference/index.js';
 import { log } from '../log.js';
 import { ensureTurnCard, renderCardNow, scheduleCardRender } from './cards.js';
 import { enqueueCardTitle } from './titles.js';
@@ -118,7 +118,7 @@ export async function spawnSubagent(opts: {
   }
   const subagentId = shortId('sa');
   const title = oneLine(opts.title, 80) || 'Subagent';
-  const model = MODELS.child;
+  const model = slotInfo('child').id;
   const cardId = await ensureTurnCard({ threadId: opts.threadId, turnId: opts.turnId });
   const runId = await sql.begin(async (tx) => {
     // Started by a private (`!p`) turn: private to its owner (hidden from every other turn, subagentVisibleTo).
@@ -195,7 +195,7 @@ export async function messageSubagent(opts: {
     if (sa.status === 'idle') {
       const [run] = await tx<{ id: number }[]>`
         insert into runs (subagent_id, thread_id, card_id, turn_id, instructions, is_resume, status, model)
-        values (${sa.id}, ${opts.threadId}, ${cardIdForResume}, ${opts.turnId}, ${opts.text}, true, 'queued', ${sa.sandbox ? MODELS.sandbox : MODELS.child})
+        values (${sa.id}, ${opts.threadId}, ${cardIdForResume}, ${opts.turnId}, ${opts.text}, true, 'queued', ${slotInfo(sa.sandbox ? 'sandbox' : 'child').id})
         returning id`;
       await tx`update subagents set status = 'running', last_active_at = now() where id = ${sa.id}`;
       return { mode: 'resumed', runId: Number(run!.id), cardId: cardIdForResume! };

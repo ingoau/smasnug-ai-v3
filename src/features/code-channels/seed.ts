@@ -5,7 +5,7 @@
  * after it are read. One model call with the children's model and settings, like the rolling summary.
  */
 import { generateText } from 'ai';
-import { env, limits } from '../../config.js';
+import { limits } from '../../config.js';
 import { parseThreadId } from '../../core/events.js';
 import { renderMessages } from '../../context/thread.js';
 import { loadThreadSummary } from '../../context/summary.js';
@@ -13,7 +13,7 @@ import { capSummary, summarySystemPrompt, summaryUserPrompt } from '../../contex
 import { redis } from '../../core/redis.js';
 import { sql } from '../../db/index.js';
 import { log } from '../../log.js';
-import { chatModel, MODELS, modelOptions } from '../../models.js';
+import { slotModel } from '../../inference/index.js';
 import { recordModelUsage } from '../guard.js';
 import type { CodeChannel } from './store.js';
 
@@ -78,12 +78,12 @@ async function summarizeConversation(o: { threadId: string; system: string; maxT
   if (!rows.length && !previous) return null;
   const rendered = rows.length ? await renderMessages(sourceThreadId, rows.map((r) => r.ts)) : '';
   const signals = [o.abortSignal, AbortSignal.timeout(limits.threadSummaryTimeoutMs)].filter((s): s is AbortSignal => !!s);
-  const reasoningEffort = env.CHILD_REASONING_EFFORT !== 'default' ? env.CHILD_REASONING_EFFORT : null;
+  const llm = slotModel('background', { limitMs: limits.threadSummaryTimeoutMs });
   const res = await generateText({
-    model: chatModel(MODELS.child),
+    model: llm.model,
     system: o.system,
     prompt: summaryUserPrompt({ previous: previous?.summary, messages: tailLines(rendered, MAX_MESSAGE_CHARS) || '(no further messages)' }),
-    providerOptions: modelOptions({ effort: reasoningEffort }),
+    providerOptions: llm.options(),
     maxOutputTokens: Math.ceil(o.maxTokens * 1.5) + 2000,
     maxRetries: 1,
     abortSignal: AbortSignal.any(signals),
@@ -91,7 +91,7 @@ async function summarizeConversation(o: { threadId: string; system: string; maxT
   void recordModelUsage({
     ...(o.userId ? { userId: o.userId } : {}),
     threadId: sourceThreadId,
-    model: MODELS.child,
+    model: llm.servedId,
     inputTokens: res.usage.inputTokens,
     outputTokens: res.usage.outputTokens,
     cachedInputTokens: res.usage.inputTokenDetails?.cacheReadTokens,

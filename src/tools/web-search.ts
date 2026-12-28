@@ -16,13 +16,14 @@
  * The tool returns `{ text, sources }`: the model sees only `text` (toModelOutput); the subagent loop adds `sources`
  * to `runs.sources` (plan card source links), see `webSearchSources`.
  */
+import { createAnthropic } from '@ai-sdk/anthropic';
 import { generateText, tool } from 'ai';
 import { z } from 'zod';
 import { env, limits } from '../config.js';
 import { registerTool, type Role, type ToolContext } from '../core/tools.js';
 import { recordModelUsage, takeLimit } from '../features/guard.js';
 import { log } from '../log.js';
-import { anthropic, classifyProviderError, classifyProviderFailure, ProviderCooldown } from '../models.js';
+import { classifyProviderError, classifyProviderFailure, ProviderCooldown } from '../inference/failures.js';
 import { errMsg, truncateChars, untrusted } from './util.js';
 
 export const WEB_SEARCH_TOOL = 'web_search';
@@ -150,7 +151,7 @@ export interface WebSearchDeps {
 
 /**
  * The Hack Club Exa proxy shares the Hack Club AI daily budget: a 402, or a 429 that mentions the spending limit,
- * skips it until UTC midnight; other 429s / 401 / 403 skip it briefly (same rules as chat models, `src/models.ts`).
+ * skips it until UTC midnight; other 429s / 401 / 403 skip it briefly (same rules as chat models, `src/inference/failures.ts`).
  */
 const hackclubExaCooldown = new ProviderCooldown('hack club exa proxy');
 
@@ -165,6 +166,8 @@ export function resetWebSearchCooldown(): void {
 
 /** The small model that runs Anthropic's web search tool (its own tokens are a small part of the cost). */
 export const ANTHROPIC_SEARCH_MODEL = 'claude-haiku-5-5';
+
+const anthropic = env.ANTHROPIC_API_KEY ? createAnthropic({ apiKey: env.ANTHROPIC_API_KEY }) : null;
 
 export type AnthropicSearchFn = (input: WebSearchInput, signal: AbortSignal) => Promise<{ content: any[]; usage?: { inputTokens?: number; outputTokens?: number } }>;
 

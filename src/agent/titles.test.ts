@@ -130,7 +130,7 @@ describe('generateTitle: one retry when too long, then a word-boundary cut', () 
     asked.length = 0;
     titleModel.generate = async (o) => {
       asked.push(o);
-      return { text: answers.shift() ?? 'KEEP' };
+      return { text: answers.shift() ?? 'KEEP', model: 'm' };
     };
   });
   afterEach(() => {

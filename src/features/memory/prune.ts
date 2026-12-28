@@ -10,7 +10,7 @@ import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import { sql } from '../../db/index.js';
 import { log } from '../../log.js';
-import { chatModel, MODELS, modelOptions } from '../../models.js';
+import { slotModel } from '../../inference/index.js';
 import { recordModelUsage } from '../guard.js';
 import { factAge } from './render.js';
 import { cleanFactText, factLabel, FACT_MAX_CHARS, isSensitive, listFacts, memoryLockKey, similarityWords, type Fact } from './store.js';
@@ -129,15 +129,16 @@ export function validatePruneOps(ops: PruneOp[], facts: PruneFact[]): { accepted
 }
 
 async function proposePruneOps(userId: string, facts: PruneFact[]): Promise<PruneOp[]> {
+  const llm = slotModel('background');
   const res = await generateText({
-    model: chatModel(MODELS.child),
+    model: llm.model,
     instructions: pruneInstructions(),
     prompt: prunePrompt(facts),
     output: Output.object({ schema: PruneOpsSchema, name: 'memory_prune_ops' }),
-    providerOptions: modelOptions({ effort: 'medium' }),
+    providerOptions: llm.options(),
     maxRetries: 1,
   });
-  await recordModelUsage({ userId, model: MODELS.child, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens });
+  await recordModelUsage({ userId, model: llm.servedId, inputTokens: res.usage.inputTokens, outputTokens: res.usage.outputTokens });
   return res.output.ops;
 }
 

@@ -65,7 +65,7 @@ describe.skipIf(!LIVE)('subagent lifecycle (DB)', () => {
     const s2 = await sub.spawnSubagent({ threadId, turnId: turn1, ownerId: 'U_A', title: 'Research Y', instructions: 'Find Y' });
     expect(s2.cardId).toBe(s.cardId);
     const [run2] = await sql<any[]>`select model from runs where id = ${s2.runId}`;
-    expect(run2.model).toBe((await import('../models.js')).MODELS.child);
+    expect(run2.model).toBe((await import('../inference/index.js')).slotInfo('child').id);
 
     // Steer while running.
     await sql`update runs set status = 'running' where id = ${s.runId}`;

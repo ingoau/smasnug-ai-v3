@@ -20,7 +20,7 @@ export type TraceStep = {
   reasoning?: string;
   calls: TraceCall[];
   finishReason?: string;
-  /** The model that answered (chatModel may have fallen back to another provider / model). */
+  /** The model that answered (the slot may have fallen back to another one). */
   model?: string;
   ms?: number;
   firstChunkMs?: number;

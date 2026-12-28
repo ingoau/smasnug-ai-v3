@@ -6,12 +6,12 @@
 import { PRIVATE_TO_EXTRA } from './turn-state.js';
 import { streamText, stepCountIs, tool, type ModelMessage } from 'ai';
 import { z } from 'zod';
-import { env, limits } from '../config.js';
+import { limits } from '../config.js';
 import { sql } from '../db/index.js';
 import { appendEvent, parseThreadId } from '../core/events.js';
 import { toolsFor } from '../core/tools.js';
 import { recordModelUsage } from '../features/guard.js';
-import { chatModel, MODELS, modelOptions } from '../models.js';
+import { slotModel } from '../inference/index.js';
 import { log } from '../log.js';
 import { WORKER_ID } from '../worker/identity.js';
 import { scheduleCardRender } from './cards.js';
@@ -298,11 +298,9 @@ async function runClaimed(run: RunRow): Promise<void> {
   });
   // The sandbox section is the same for every subagent (the how-to is the child `sandbox` skill), so the prompt stays cacheable.
   const instructions = [childSystemPrompt(), skillsPrompt('child'), sandboxConfigured() ? sandboxChildPrompt() : ''].filter(Boolean).join('\n\n');
-  // Subagents run on MODELS.child; ones that have used a sandbox run on the stronger MODELS.sandbox from their next run
-  // on (the model isn't switched mid-run: the history holds the first model's reasoning). runs.model records it.
-  const modelId = sandbox ? MODELS.sandbox : MODELS.child;
-  const model = chatModel(modelId);
-  const reasoningEffort = env.CHILD_REASONING_EFFORT !== 'default' ? env.CHILD_REASONING_EFFORT : null;
+  // Subagents that have used a sandbox run on the (stronger) `sandbox` models from their next run on. One `llm` for the
+  // whole run: it only switches models if it has to, as the history holds the first one's reasoning.
+  const llm = slotModel(sandbox ? 'sandbox' : 'child');
   const history: ModelMessage[] = Array.isArray(sa.history) ? sa.history : [];
   const messages: ModelMessage[] = [
     ...history,
@@ -447,7 +445,7 @@ async function runClaimed(run: RunRow): Promise<void> {
       let firstChunkAt = 0;
       let stepTools: string[] = [];
       const result = streamText({
-        model,
+        model: llm.model,
         instructions,
         messages,
         tools,
@@ -455,7 +453,7 @@ async function runClaimed(run: RunRow): Promise<void> {
         ...(overBudget ? { toolChoice: 'none' as const } : {}),
         stopWhen: stepCountIs(1),
         abortSignal: controller.signal,
-        providerOptions: modelOptions({ effort: reasoningEffort, ...(overBudget ? {} : { parallelToolCalls: true }) }),
+        providerOptions: llm.options(overBudget ? {} : { parallelToolCalls: true }),
       });
       let stepText = '';
       let finishReason = '';
@@ -495,7 +493,7 @@ async function runClaimed(run: RunRow): Promise<void> {
           void recordModelUsage({
             userId: sa.ownerId,
             threadId: run.threadId,
-            model: modelId,
+            model: llm.servedId,
             inputTokens: part.usage.inputTokens,
             outputTokens: part.usage.outputTokens,
             cachedInputTokens: part.usage.inputTokenDetails?.cacheReadTokens,
@@ -570,7 +568,7 @@ async function runClaimed(run: RunRow): Promise<void> {
       kind: 'run',
       turnId: run.turnId != null ? Number(run.turnId) : null,
       runId: Number(run.id),
-      model: modelId,
+      model: llm.id,
       system: instructions,
       // The subagent's earlier history is in subagents.history: only this run's own instructions here.
       input: [...(history.length ? [{ role: 'user' as const, content: `[${history.length} earlier messages of this subagent]` }] : []), messages[history.length]!],

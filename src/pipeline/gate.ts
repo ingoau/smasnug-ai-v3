@@ -1,7 +1,7 @@
 /** Relevance gate: a cheap yes/no model call for unmentioned follow-ups in engaged threads. No tools. */
 import { generateText } from 'ai';
 import { env, limits } from '../config.js';
-import { chatModel, MODELS, modelOptions } from '../models.js';
+import { slotModel } from '../inference/index.js';
 import type { StoredMessage } from '../core/types.js';
 import { gateSystemPrompt, gateUserPrompt } from './gate-prompt.js';
 import { applyAdjustment, gateAdjustment, type GateAdjustment } from './gate-signals.js';
@@ -74,6 +74,8 @@ export function gateDecisionReason(r: GateResult, threshold: number): string {
 /** Decisions models answer typed questions through OpenRouter's (alpha) Decisions API, not chat/completions. */
 const DECISIONS_URL = 'https://openrouter.ai/api/alpha/decisions';
 const DECISIONS_TIMEOUT_MS = 1500;
+/** For the whole call to the fallback chat models. */
+const CHAT_TIMEOUT_MS = 15_000;
 
 /** The gate as one typed yes/no question (same criteria as the chat-model prompt in gate-prompt.ts). */
 export function decisionsRequest(opts: { model: string; context: string; newMessages: string; botName: string; note?: string }) {
@@ -123,9 +125,6 @@ async function runDecisionsGate(model: string, context: string, newMessages: str
     costUsd: body.usage?.cost,
   };
 }
-
-/** Reasoning off for the gate. Verified live: `effort: 'none'` → 0 reasoning tokens, ~1s latency. */
-export const GATE_PROVIDER_OPTIONS = modelOptions({ effort: 'none' });
 
 /** Compact plain rendering for the gate (the full context renderer belongs to the context module). */
 export function renderForGate(msgs: StoredMessage[], botUserId: string, botName = env.BOT_DISPLAY_NAME, botId?: string | null): string {
@@ -192,19 +191,21 @@ export async function runGate(opts: {
       fallback = { fallback: d.message.slice(0, 200), fallbackKind: d.kind, fallbackAfterMs: Date.now() - started };
     }
   }
+  const llm = slotModel('yesno', { limitMs: CHAT_TIMEOUT_MS });
   try {
     const res = await generateText({
-      model: chatModel(MODELS.gate),
+      model: llm.model,
       system: gateSystemPrompt(env.BOT_DISPLAY_NAME, opts.note),
       prompt: gateUserPrompt({
         context: renderForGate(opts.context.slice(-limits.gateContextMessages), opts.botUserId, env.BOT_DISPLAY_NAME, opts.botId),
         newMessages: renderForGate(opts.newMessages, opts.botUserId, env.BOT_DISPLAY_NAME, opts.botId),
       }),
-      providerOptions: GATE_PROVIDER_OPTIONS,
+      // Verified live: 0 reasoning tokens, ~1s latency (Claude: low).
+      providerOptions: llm.options({ effort: 'none' }),
       maxOutputTokens: 16,
       temperature: 0,
       maxRetries: 1,
-      abortSignal: opts.abortSignal ?? AbortSignal.timeout(15_000),
+      abortSignal: opts.abortSignal ?? AbortSignal.timeout(CHAT_TIMEOUT_MS),
     });
     // A yes/no has no score to nudge: only the strongest signal (the message opens by @mentioning someone else)
     // turns a yes into a no. The others are logged.
@@ -216,13 +217,13 @@ export async function runGate(opts: {
       ...(adjustment.signals.length ? { adjustment } : {}),
       ...(overridden ? { overridden } : {}),
       latencyMs: Date.now() - started,
-      model: MODELS.gate,
+      model: llm.servedId,
       ...fallback,
       inputTokens: res.usage.inputTokens,
       outputTokens: res.usage.outputTokens,
     };
   } catch (err) {
     // Fail quiet: an outage should not make the bot butt into conversations.
-    return { respond: false, raw: '', latencyMs: Date.now() - started, model: MODELS.gate, ...fallback, error: describeGateError(err).message };
+    return { respond: false, raw: '', latencyMs: Date.now() - started, model: llm.servedId, ...fallback, error: describeGateError(err).message };
   }
 }

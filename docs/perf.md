@@ -42,7 +42,7 @@ instructions, per-step timing from `run_step` events).
 
 ```
 pnpm bench --runs 3 --parallel 8
-CHILD_REASONING_EFFORT=default pnpm bench --child 3
+MODELS_FILE=other-models.json pnpm bench --child 3   # compare models or efforts (docs/models.md)
 ```
 
 Model latency (OpenRouter → `openai/gpt-6-luna`) varies a lot run to run (single runs of 15s happen); compare
@@ -126,14 +126,14 @@ If Slack refuses an empty start or chunks after one, early streams switch off fo
 
 ### Evaluated, not changed
 
-- **Front reasoning effort** (`FRONT_REASONING_EFFORT`; changed `none` → `low`): in real Slack turns even 29–59
+- **Front reasoning effort** (the `front` slot's `effort`; changed `none` → `low`): in real Slack turns even 29–59
   reasoning tokens took ~4.0–4.3s to the first token vs ~1.2–1.5s without. `none` was kept at first because `low`
   sometimes ended the turn with plain text instead of calling `reply` (5 of 40 eval answers got the "couldn't come
   up with a reply" fallback). Fixed: every front step must call a tool (`toolChoice: 'required'`), and a step that
   still ends with plain text gets one nudge step (send it with `reply` or `end_turn`), so the front now runs at
   `low`. Probe with a tiny prompt and one tool: 0.8–1.1s, so the 8k-token prompt (98% cached) costs ~0.2s at most;
   not worth trimming tool descriptions.
-- **Subagent reasoning effort** (`CHILD_REASONING_EFFORT`; the exception here: changed `low` → `medium`):
+- **Subagent reasoning effort** (the `child` slot's `effort`; the exception here: changed `low` → `medium`):
   subagent-researched answers were ~86% correct at medium and high vs ~69% at low; high was slower and costlier
   with no gain.
 - **Queue hops**: debounce → thread-run job pickup is ~1ms; not collapsed.

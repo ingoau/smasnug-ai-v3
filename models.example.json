@@ -1,0 +1,22 @@
+{
+  "endpoints": {
+    "hackclub": { "api": "openrouter", "url": "https://ai.hackclub.com/proxy/v1", "keyEnv": "HACKCLUB_AI_KEY" },
+    "anthropic": { "api": "anthropic", "url": "https://api.anthropic.com/v1", "keyEnv": "ANTHROPIC_API_KEY" },
+    "openrouter": { "api": "openrouter", "url": "https://openrouter.ai/api/v1", "keyEnv": "OPENROUTER_KEY" }
+  },
+  "models": {
+    "haiku-hc": { "endpoint": "hackclub", "id": "anthropic/claude-haiku-5.5" },
+    "haiku": { "endpoint": "anthropic", "id": "claude-haiku-5-5" },
+    "sonnet-hc": { "endpoint": "hackclub", "id": "anthropic/claude-sonnet-5.5" },
+    "sonnet": { "endpoint": "anthropic", "id": "claude-sonnet-5-5" },
+    "luna": { "endpoint": "openrouter", "id": "openai/gpt-6-luna", "fallbackFooter": true }
+  },
+  "slots": {
+    "front": { "models": ["haiku-hc", "haiku", "luna"], "effort": "low" },
+    "child": { "models": ["haiku-hc", "haiku", "luna"], "effort": "medium" },
+    "sandbox": { "models": ["sonnet-hc", "sonnet", "luna"], "effort": "medium" },
+    "yesno": { "models": ["haiku-hc", "haiku", "luna"] },
+    "files": { "models": ["haiku-hc", "haiku", "luna"], "effort": "medium" },
+    "background": { "models": ["haiku-hc", "haiku", "luna"], "effort": "medium" }
+  }
+}

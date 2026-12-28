@@ -9,6 +9,7 @@ const generateText = vi.fn();
 vi.mock('ai', async (orig) => ({ ...(await orig<typeof import('ai')>()), generateText: (...a: unknown[]) => generateText(...a) }));
 
 const { runGate, decisionsRequest, describeGateError, gateDecisionReason } = await import('./gate.js');
+const { slotInfo } = await import('../inference/index.js');
 
 const msg = (text: string, userId = 'U1') => ({ channelId: 'C1', ts: '1.1', threadId: 'C1:1.0', userId, botId: null, username: null, text, files: [], editedAt: null, deleted: false });
 const opts = { context: [msg('<@UBOT> what board?'), { ...msg('pico 2 w'), userId: 'UBOT', botId: 'B1' }], newMessages: [msg('does it do bluetooth?')], botUserId: 'UBOT' };
@@ -72,7 +73,7 @@ describe('relevance gate', () => {
     expect(r.respond).toBe(true);
     expect(r.fallback).toMatch(/503/);
     expect(r.fallbackKind).toBe('http');
-    expect(r.model).toBe(process.env.MODEL_GATE ?? 'claude-haiku-5-5');
+    expect(r.model).toBe(slotInfo('yesno').id);
     expect(gateDecisionReason(r, 0.8)).toMatch(/^decisions model failed \(http\): decisions 503.*; .* answered "yes"$/);
   });
 

@@ -9,6 +9,7 @@ import * as sandbox from '../sandbox/register.js';
 import { closeQueues, queue, QUEUE, type QueueName } from '../core/queues.js';
 import { bullConnection, redis } from '../core/redis.js';
 import { sql } from '../db/index.js';
+import { modelsConfig } from '../inference/index.js';
 import { log } from '../log.js';
 import { WORKER_ID } from './identity.js';
 
@@ -71,6 +72,7 @@ async function scheduleMaintenance(tasks: Map<string, Task>) {
 }
 
 export async function startWorker() {
+  modelsConfig(); // a broken models file: don't start, instead of failing every turn
   pipeline.onStart();
   void tools.onStart();
   const processors = collectProcessors();
