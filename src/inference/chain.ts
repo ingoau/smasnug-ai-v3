@@ -25,9 +25,10 @@ const LIMIT_SHARE = 2 / 3;
 
 /**
  * Stream parts that come before any model output; an error (or a content-filter finish) before the first other part
- * can still fall back. `custom` covers provider markers such as Anthropic's `message_start`.
+ * can still fall back. Responses can finish an empty reasoning block before any output. A reasoning delta
+ * still counts as output. `custom` covers provider markers such as Anthropic's `message_start`.
  */
-const PREAMBLE = new Set(['stream-start', 'response-metadata', 'raw', 'text-start', 'reasoning-start', 'custom']);
+const PREAMBLE = new Set(['stream-start', 'response-metadata', 'raw', 'text-start', 'reasoning-start', 'reasoning-end', 'custom']);
 
 /** Content that counts as model output (a refusal with only these missing is still "nothing said"). */
 const OUTPUT_CONTENT = new Set(['text', 'tool-call', 'reasoning', 'file']);

@@ -87,6 +87,7 @@ const configure = (front: string[]) => {
         quiet: { endpoint: 'oa', id: 'quiet' },
         sol: { endpoint: 'direct', id: 'gpt-6.2-sol' },
         astra: { endpoint: 'direct', id: 'gpt-6.3-astra' },
+        tuned: { endpoint: 'direct', id: 'ft:gpt-6-luna:org::example' },
         'thinker-an': { endpoint: 'an', id: 'claude-thinker', timeoutSec: 1 },
         'thinker-or': { endpoint: 'or', id: 'anthropic/claude-thinker', timeoutSec: 1 },
         keyless: { endpoint: 'open', id: 'claude-local-1' },
@@ -217,7 +218,7 @@ describe('direct OpenAI Responses', () => {
         ];
         return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
       }
-      const output = seen.length === 1 ? [
+      const output = body.tools && seen.length === 1 ? [
         { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'encrypted' },
         lookup,
       ] : [message];
@@ -248,6 +249,15 @@ describe('direct OpenAI Responses', () => {
       { type: 'function_call', call_id: 'call_1', name: 'lookup' },
       { type: 'function_call_output', call_id: 'call_1', output: 'found' },
     ]);
+  });
+
+  it('keeps configured reasoning on unfamiliar model IDs and respects the Responses token minimum', async () => {
+    configure(['tuned']);
+    const llm = slotModel('front');
+    await generateText({ model: llm.model, prompt: 'hi', maxOutputTokens: 8, temperature: 0, providerOptions: llm.options({ parallelToolCalls: false }) });
+    expect(seen[0]!.body).toMatchObject({ max_output_tokens: 16, reasoning: { effort: 'medium' }, include: ['reasoning.encrypted_content'] });
+    expect(seen[0]!.body.temperature).toBeUndefined();
+    expect(seen[0]!.body.parallel_tool_calls).toBeUndefined();
   });
 
   it('streams Astra at the slot effort with required tools', async () => {
